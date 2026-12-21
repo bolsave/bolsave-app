@@ -1,0 +1,693 @@
+'use strict';
+
+/**
+ * Suíte de testes do pacote Bolsavê (sem dependências — só Node).
+ *
+ * Sobe uma brapi SIMULADA local e o server.js como processo filho, e
+ * verifica o comportamento de ponta a ponta:
+ *
+ * - trava anti-bug (símbolo trocado -> 502, sem chave -> 503);
+ * - análise de ação e de FII com nota, cobertura e "o que faria a nota
+ *   mudar" (unidade, via lib/gating.js com assinante);
+ * - modelo freemium HÍBRIDO (2026-12-21): a 1ª análise de ativo distinto
+ *   do dia do gratuito é a DEGUSTAÇÃO e vem COMPLETA (payload integral,
+ *   tasting = true); da 2ª à 5ª, o conteúdo é PARCIAL (whatMoves nulo,
+ *   criteria vazio, detailsLocked, fiiPanel = {locked}, indicadores do
+ *   painel fora da grade); revisitar o ativo da degustação continua
+ *   entregando a análise completa, mesmo vindo do cache; o 6º ativo
+ *   distinto responde paywall;
+ * - comparador recusado para não-assinante (402, feature 'compare') e
+ *   sem consumir análises gratuitas;
+ * - limite diário por ativo distinto (402 ao estourar; repetir não consome);
+ * - cache de 20 min (2ª resposta vem do cache, com o recorte do plano
+ *   aplicado por requisição);
+ * - ASSINANTE: o stub de Play Billing (lib/subscription.js) retorna
+ *   sempre false, então nenhum dispositivo HTTP é assinante nesta fase;
+ *   o caminho do assinante é coberto pela unidade de lib/gating.js
+ *   (applyPlanGating com subscriber = true) na seção [11].
+ * - /api/config com anúncios desligados por padrão;
+ * - paywall servido no front com os novos benefícios e preços;
+ * - assinatura: status free + verify 501 (stub honesto do Play Billing);
+ * - CARTEIRA DETALHADA de FIIs (rotas v2 /fii/properties e
+ *   /fii/portfolio da brapi simulada): presente integral na degustação
+ *   (tijolo com imóveis e papel com CRIs/emissores), referência do
+ *   informe exibida, percentual de classe sem valor = null (nunca 0%),
+ *   AUSENTE (null) no parcial do gratuito, fundo sem detalhe não quebra
+ *   a análise, símbolo divergente nas rotas novas é ignorado e a lista
+ *   de imóveis cai para a da carteira quando /properties diverge.
+ *
+ * Uso: node test/run-tests.js   (ou: npm test)
+ */
+
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const { applyPlanGating } = require(path.join(ROOT, 'lib', 'gating'));
+
+/* ------------------------------ brapi simulada ----------------------------- */
+
+const MOCK_QUOTES = {
+  PETR4: {
+    symbol: 'PETR4',
+    longName: 'Petróleo Brasileiro S.A. - Petrobras',
+    regularMarketPrice: 38.5,
+    regularMarketChangePercent: 1.24,
+    priceEarnings: 5.2,
+    priceToBook: 1.12,
+    defaultKeyStatistics: { dividendYield: 0.07 },
+    financialData: { returnOnEquity: 0.25, profitMargins: 0.28, debtToEquity: 45 },
+    summaryProfile: { sector: 'Energy' },
+  },
+  VALE3: {
+    symbol: 'VALE3',
+    longName: 'Vale S.A.',
+    regularMarketPrice: 62.1,
+    regularMarketChangePercent: -0.8,
+    priceEarnings: 7.4,
+    priceToBook: 1.35,
+    defaultKeyStatistics: { dividendYield: 0.055 },
+    financialData: { returnOnEquity: 0.22, profitMargins: 0.24, debtToEquity: 38 },
+    summaryProfile: { sector: 'Basic Materials' },
+  },
+  BBAS3: {
+    symbol: 'BBAS3',
+    longName: 'Banco do Brasil S.A.',
+    regularMarketPrice: 27.9,
+    regularMarketChangePercent: 0.4,
+    priceEarnings: 4.6,
+    priceToBook: 0.85,
+    defaultKeyStatistics: { dividendYield: 0.08 },
+    financialData: { returnOnEquity: 0.18, profitMargins: 0.3, debtToEquity: 90 },
+    summaryProfile: { sector: 'Financial Services' },
+  },
+  ITUB4: {
+    symbol: 'ITUB4',
+    longName: 'Itaú Unibanco Holding S.A.',
+    regularMarketPrice: 33.4,
+    regularMarketChangePercent: 0.9,
+    priceEarnings: 8.1,
+    priceToBook: 1.6,
+    defaultKeyStatistics: { dividendYield: 0.05 },
+    financialData: { returnOnEquity: 0.2, profitMargins: 0.26, debtToEquity: 85 },
+    summaryProfile: { sector: 'Financial Services' },
+  },
+  MGLU3: {
+    symbol: 'MGLU3',
+    longName: 'Magazine Luiza S.A.',
+    regularMarketPrice: 9.8,
+    regularMarketChangePercent: -1.5,
+    priceEarnings: 22.5,
+    priceToBook: 2.4,
+    defaultKeyStatistics: { dividendYield: 0.01 },
+    financialData: { returnOnEquity: 0.08, profitMargins: 0.03, debtToEquity: 120 },
+    summaryProfile: { sector: 'Consumer Cyclical' },
+  },
+  HGLG11: {
+    symbol: 'HGLG11',
+    longName: 'CSHG Logística FII',
+    regularMarketPrice: 160.2,
+    regularMarketChangePercent: 0.3,
+    priceToBook: 0.95,
+    defaultKeyStatistics: { dividendYield: 0.075 },
+    averageDailyVolume3Month: 2500000,
+    fundType: 'Tijolo — Logística',
+    vacancyRate: 0.05,
+    defaultRate: 0.01,
+    leverage: 0.08,
+    assetsCount: 25,
+    reportDate: '2026-10-01',
+  },
+  HCTR11: {
+    symbol: 'HCTR11',
+    longName: 'Hectare CE FII',
+    regularMarketPrice: 10.5,
+    regularMarketChangePercent: 0.1,
+    priceToBook: 1.02,
+    defaultKeyStatistics: { dividendYield: 0.11 },
+    averageDailyVolume3Month: 900000,
+    fundType: 'Papel — CRIs',
+    defaultRate: 0.02,
+    assetsCount: 98,
+    reportDate: '2026-10-01',
+  },
+  KNRI11: {
+    symbol: 'KNRI11',
+    longName: 'Kinea Renda Imobiliária FII',
+    regularMarketPrice: 145,
+    regularMarketChangePercent: 0.2,
+    priceToBook: 0.98,
+    defaultKeyStatistics: { dividendYield: 0.06 },
+    averageDailyVolume3Month: 1800000,
+    fundType: 'Tijolo — Híbrido',
+    vacancyRate: 0.06,
+    defaultRate: 0,
+    assetsCount: 20,
+    reportDate: '2026-10-01',
+  },
+  MXRF11: {
+    symbol: 'MXRF11',
+    longName: 'Maxi Renda FII',
+    regularMarketPrice: 10.1,
+    regularMarketChangePercent: 0.5,
+    priceToBook: 1.01,
+    defaultKeyStatistics: { dividendYield: 0.12 },
+    averageDailyVolume3Month: 5000000,
+    fundType: 'Papel — CRIs',
+    assetsCount: 100,
+    reportDate: '2026-10-01',
+  },
+  FALL11: {
+    symbol: 'FALL11',
+    longName: 'Fundo Fallback FII (fixture)',
+    regularMarketPrice: 100,
+    regularMarketChangePercent: 0,
+    priceToBook: 1,
+    defaultKeyStatistics: { dividendYield: 0.07 },
+    averageDailyVolume3Month: 100000,
+    fundType: 'Tijolo — Logística',
+    vacancyRate: 0.03,
+    defaultRate: 0,
+    assetsCount: 1,
+    reportDate: '2026-10-01',
+  },
+  // TROC4: a fonte devolve o símbolo ERRADO de propósito (trava anti-bug).
+  TROC4: {
+    symbol: 'PETR4',
+    longName: 'Símbolo trocado de propósito',
+    regularMarketPrice: 10,
+  },
+};
+
+/* ------- fixtures das rotas v2 de FII (carteira detalhada / CVM) -------- */
+/*
+ * Espelham os schemas reais de /api/v2/fii/properties e
+ * /api/v2/fii/portfolio (conferidos na API pública da brapi):
+ * - HGLG11: tijolo com 2 imóveis, 2 CRIs e 1 fundo investido;
+ * - HCTR11: papel com 3 CRIs (emissores) e nenhum imóvel;
+ * - KNRI11: SEM fixture — as rotas v2 respondem { fiis: [] } (fundo sem
+ *   detalhe na fonte: a análise não pode quebrar);
+ * - MXRF11: as DUAS rotas devolvem o símbolo ERRADO (HGLG11) de
+ *   propósito — o detalhe divergente tem de ser ignorado;
+ * - FALL11: a rota /properties diverge (OUTRO11) e a /portfolio está
+ *   certa — a lista de imóveis tem de vir da carteira (fallback).
+ */
+
+const MOCK_PROP_A = {
+  name: 'Galpão Logístico A', identifier: 'prop-a',
+  address: 'Rodovia Anhanguera, km 28, Cajamar/SP',
+  propertyClass: 'Imóveis para renda acabados',
+  area: 100000, unitCount: 1, vacancyRate: 0, delinquencyRate: 0,
+  revenueShare: 0.6, leasedRate: null, soldRate: null, confidential: false,
+};
+const MOCK_PROP_B = {
+  name: 'Galpão Logístico B', identifier: 'prop-b',
+  address: 'Av. das Indústrias, 500, Extrema/MG',
+  propertyClass: 'Imóveis para renda acabados',
+  area: 50000, unitCount: 2, vacancyRate: 0.1, delinquencyRate: null,
+  revenueShare: 0.4, leasedRate: null, soldRate: null, confidential: false,
+};
+
+const MOCK_FII_PROPERTIES = {
+  HGLG11: {
+    symbol: 'HGLG11', cnpj: '00000000000100', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 2, totalArea: 150000, vacancyRate: 0.05, averageVacancyRate: 0.04, propertiesWithVacancy: 2 },
+    properties: [MOCK_PROP_A, MOCK_PROP_B],
+  },
+  HCTR11: {
+    symbol: 'HCTR11', cnpj: '00000000000200', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
+  MXRF11: { symbol: 'HGLG11', referenceDate: '2026-09-30', version: 1, summary: { count: 2, totalArea: 150000 }, properties: [MOCK_PROP_A, MOCK_PROP_B] },
+  FALL11: { symbol: 'OUTRO11', referenceDate: '2026-09-30', version: 1, summary: { count: 9, totalArea: 9 }, properties: [] },
+};
+
+const MOCK_FII_PORTFOLIO = {
+  HGLG11: {
+    symbol: 'HGLG11', cnpj: '00000000000100', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 5, declaredValue: 400000,
+      properties: { count: 2, totalArea: 150000, vacancyRate: 0.05 },
+      financialAssets: { count: 2, declaredValue: 400000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'real_estate', count: 2, value: null },
+      { assetClass: 'cri', count: 2, value: 300000 },
+      { assetClass: 'fii', count: 1, value: 100000 },
+    ],
+    properties: [MOCK_PROP_A, MOCK_PROP_B],
+    financialAssets: [
+      { assetClass: 'cri', name: 'SECURITIZADORA X - CRI - 123', issuer: 'SECURITIZADORA X', issuerCnpj: '00000000000300', identifier: 'fa-1', quantity: 100, value: 200000, issue: '1', series: '1', ticker: null, maturityDate: null, confidential: false },
+      { assetClass: 'cri', name: 'SECURITIZADORA Y - CRI - 456', issuer: 'SECURITIZADORA Y', issuerCnpj: '00000000000400', identifier: 'fa-2', quantity: 50, value: 100000, issue: '2', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [
+      { assetClass: 'fii', name: 'XPML11 - XP Malls FII', issuer: 'XPML11 - XP Malls FII', issuerCnpj: '00000000000500', identifier: 'fh-1', quantity: 1000, value: 100000, issue: null, series: null, ticker: null, maturityDate: null, confidential: false },
+    ],
+    lands: [],
+    rights: [],
+  },
+  HCTR11: {
+    symbol: 'HCTR11', cnpj: '00000000000200', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 3, declaredValue: 1000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 3, declaredValue: 1000000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'cri', count: 3, value: 900000 },
+      { assetClass: 'lci', count: 1, value: 100000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cri', name: 'SECURITIZADORA A - CRI - 789', issuer: 'SECURITIZADORA A', issuerCnpj: '00000000000600', identifier: 'fa-a', quantity: 500, value: 500000, issue: '3', series: '1', ticker: null, maturityDate: '2030-01-15', confidential: false },
+      { assetClass: 'cri', name: 'SECURITIZADORA B - CRI - 790', issuer: 'SECURITIZADORA B', issuerCnpj: '00000000000700', identifier: 'fa-b', quantity: 300, value: 300000, issue: '4', series: '1', ticker: null, maturityDate: null, confidential: false },
+      { assetClass: 'cri', name: 'SECURITIZADORA C - CRI - 791', issuer: 'SECURITIZADORA C', issuerCnpj: '00000000000800', identifier: 'fa-c', quantity: 200, value: 200000, issue: '5', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
+  FALL11: {
+    symbol: 'FALL11', cnpj: '00000000000900', referenceDate: '2026-06-30', version: 1,
+    summary: {
+      totalItems: 1, declaredValue: 50000,
+      properties: { count: 1, totalArea: 1000, vacancyRate: 0 },
+      financialAssets: { count: 0, declaredValue: 0 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [{ assetClass: 'real_estate', count: 1, value: null }],
+    properties: [{
+      name: 'Imóvel Único', identifier: 'prop-u',
+      address: 'Rua Um, 1, São Paulo/SP',
+      propertyClass: 'Imóveis para renda acabados',
+      area: 1000, unitCount: 1, vacancyRate: 0, delinquencyRate: 0,
+      revenueShare: 1, leasedRate: null, soldRate: null, confidential: false,
+    }],
+    financialAssets: [],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
+  MXRF11: { symbol: 'HGLG11', referenceDate: '2026-09-30', version: 1, summary: { totalItems: 5, declaredValue: 400000 }, allocations: [], properties: [MOCK_PROP_A], financialAssets: [], fundHoldings: [], lands: [], rights: [] },
+};
+
+function startMockBrapi() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://mock');
+      const sendJson = (obj) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(obj));
+      };
+      if (u.pathname.endsWith('/v2/fii/properties')) {
+        const fx = MOCK_FII_PROPERTIES[u.searchParams.get('symbols')];
+        return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
+      }
+      if (u.pathname.endsWith('/v2/fii/portfolio')) {
+        const fx = MOCK_FII_PORTFOLIO[u.searchParams.get('symbols')];
+        return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
+      }
+      const m = u.pathname.match(/\/quote\/([A-Z0-9]+)$/);
+      const quote = m && MOCK_QUOTES[m[1]];
+      res.writeHead(quote ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(quote ? { results: [quote] } : { error: 'not found' }));
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+/* ------------------------------ processo filho ----------------------------- */
+
+function startApp(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('node', [path.join(ROOT, 'server.js')], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    const onData = (d) => {
+      out += d;
+      const m = out.match(/ouvindo na porta (\d+)/);
+      if (m) resolve({ child, port: Number(m[1]) });
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('exit', (code) => reject(new Error(`server.js saiu cedo (código ${code}): ${out}`)));
+    setTimeout(() => reject(new Error('server.js não subiu a tempo')), 10000);
+  });
+}
+
+async function waitReady(port) {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/usage`);
+      if (r.ok) return;
+    } catch { /* ainda subindo */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('servidor não respondeu');
+}
+
+/* --------------------------------- asserções ------------------------------- */
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra) {
+  if (cond) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failed++;
+    console.log(`  ✗ ${name}${extra !== undefined ? ` — recebido: ${JSON.stringify(extra)}` : ''}`);
+  }
+}
+
+async function getJson(port, route, deviceId) {
+  const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+    headers: deviceId ? { 'X-Device-Id': deviceId } : {},
+  });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+/* ----------------------------------- main ---------------------------------- */
+
+(async () => {
+  const mock = await startMockBrapi();
+  const mockBase = `http://127.0.0.1:${mock.address().port}/api`;
+
+  const appPort = 3471;
+  const { child } = await startApp({
+    PORT: String(appPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    FREE_DAILY_LIMIT: '5',
+  });
+  await waitReady(appPort);
+
+  const H = 'teste-hibrido';
+
+  try {
+    console.log('\n[1] Híbrido — 1ª análise do dia (degustação) vem COMPLETA');
+    const petr = await getJson(appPort, '/api/analyze?ticker=PETR4', H);
+    check('HTTP 200', petr.status === 200, petr.status);
+    check('plan = free', petr.body.plan === 'free', petr.body.plan);
+    check('símbolo exato', petr.body.symbol === 'PETR4', petr.body.symbol);
+    check('tasting = true', petr.body.tasting === true, petr.body.tasting);
+    check('locked = null na degustação', petr.body.locked === null, petr.body.locked);
+    check('nota presente com justificativa curta', typeof petr.body.score.score === 'number' && typeof petr.body.score.summary === 'string' && petr.body.score.summary.length > 0);
+    check('whatMoves ENVIADO (completo)', petr.body.score.whatMoves !== null && typeof petr.body.score.whatMoves === 'object', petr.body.score.whatMoves);
+    check('criteria ENVIADO (completo)', Array.isArray(petr.body.score.criteria) && petr.body.score.criteria.length > 0, petr.body.score.criteria);
+    check('detailsLocked ausente/falso na degustação', !petr.body.score.detailsLocked, petr.body.score.detailsLocked);
+    check('usage marca a degustação em PETR4', petr.body.usage.tastingUsed === true && petr.body.usage.tastingSymbol === 'PETR4', petr.body.usage);
+    check('usage: 1 de 5 usados', petr.body.usage.used === 1 && petr.body.usage.remaining === 4, petr.body.usage);
+
+    console.log('\n[2] Revisita ao ativo da degustação — continua COMPLETA (mesmo do cache)');
+    const petr2 = await getJson(appPort, '/api/analyze?ticker=PETR4', H);
+    check('cached = true', petr2.body.cached === true, petr2.body.cached);
+    check('tasting = true na revisita', petr2.body.tasting === true, petr2.body.tasting);
+    check('revisita completa (whatMoves presente)', petr2.body.score.whatMoves !== null);
+    check('revisita não consumiu vaga nova', petr2.body.usage.used === 1, petr2.body.usage);
+
+    console.log('\n[3] Híbrido — 2ª análise do dia vem PARCIAL (recorte do gating)');
+    const vale = await getJson(appPort, '/api/analyze?ticker=VALE3', H);
+    check('HTTP 200', vale.status === 200, vale.status);
+    check('plan = free, tasting = false', vale.body.plan === 'free' && vale.body.tasting === false, { plan: vale.body.plan, tasting: vale.body.tasting });
+    check('whatMoves NÃO enviado (null)', vale.body.score.whatMoves === null, vale.body.score.whatMoves);
+    check('criteria NÃO enviado (vazio)', Array.isArray(vale.body.score.criteria) && vale.body.score.criteria.length === 0);
+    check('score.detailsLocked = true', vale.body.score.detailsLocked === true);
+    check('locked.whatMoves = true', vale.body.locked && vale.body.locked.whatMoves === true);
+    check('locked.scoreDetails = true', vale.body.locked && vale.body.locked.scoreDetails === true);
+    check('pontos resumidos (pros ≤ 2, cons ≤ 2, warnings ≤ 1)',
+      vale.body.score.pros.length <= 2 && vale.body.score.cons.length <= 2 && vale.body.score.warnings.length <= 1,
+      { pros: vale.body.score.pros.length, cons: vale.body.score.cons.length, warnings: vale.body.score.warnings.length });
+    check('indicadores principais presentes', vale.body.indicators.some((i) => i.key === 'pl') && vale.body.indicators.some((i) => i.key === 'roe'));
+    check('degustação continua sendo PETR4', vale.body.usage.tastingSymbol === 'PETR4', vale.body.usage);
+
+    console.log('\n[4] Híbrido — FII fora da degustação: painel completo bloqueado');
+    const fii = await getJson(appPort, '/api/analyze?ticker=HGLG11', H);
+    check('HTTP 200', fii.status === 200, fii.status);
+    check('é FII', fii.body.isFii === true);
+    check('tasting = false', fii.body.tasting === false, fii.body.tasting);
+    check('fiiPanel = { locked: true }, sem dados', fii.body.fiiPanel && fii.body.fiiPanel.locked === true && !('vacancy' in fii.body.fiiPanel), fii.body.fiiPanel);
+    check('locked.fiiPanel = true', fii.body.locked && fii.body.locked.fiiPanel === true);
+    check('carteira detalhada NÃO enviada no parcial (fiiPortfolio = null)', fii.body.fiiPortfolio === null, fii.body.fiiPortfolio);
+    check('locked.fiiPortfolio = true', fii.body.locked && fii.body.locked.fiiPortfolio === true, fii.body.locked);
+    const indKeys = fii.body.indicators.map((i) => i.key);
+    check('indicadores do painel fora da grade (assetsCount/fundType)', !indKeys.includes('assetsCount') && !indKeys.includes('fundType'), indKeys);
+    check('indicadores principais do FII presentes (pvp/dy/vacancy)', indKeys.includes('pvp') && indKeys.includes('dy') && indKeys.includes('vacancy'), indKeys);
+
+    console.log('\n[5] /api/usage — estado da degustação do dia');
+    const uH = await getJson(appPort, '/api/usage', H);
+    check('tastingUsed = true, tastingSymbol = PETR4', uH.body.tastingUsed === true && uH.body.tastingSymbol === 'PETR4', uH.body);
+    check('used = 3 (PETR4, VALE3, HGLG11)', uH.body.used === 3, uH.body);
+    const uFresh = await getJson(appPort, '/api/usage', 'teste-uso-novo');
+    check('visitante novo: tastingUsed = false, tastingSymbol = null', uFresh.body.tastingUsed === false && uFresh.body.tastingSymbol === null, uFresh.body);
+
+    console.log('\n[6] Comparador — recusado para não-assinante, sem consumir vagas');
+    const usageBefore = await getJson(appPort, '/api/usage', H);
+    const cmp = await getJson(appPort, '/api/compare?a=PETR4&b=VALE3', H);
+    check('HTTP 402', cmp.status === 402, cmp.status);
+    check('erro paywall', cmp.body.error && cmp.body.error.type === 'paywall', cmp.body.error);
+    check("feature = 'compare'", cmp.body.error && cmp.body.error.feature === 'compare', cmp.body.error);
+    const usageAfter = await getJson(appPort, '/api/usage', H);
+    check('comparador recusado NÃO consumiu análises', usageAfter.body.used === usageBefore.body.used, { antes: usageBefore.body.used, depois: usageAfter.body.used });
+
+    console.log('\n[7] Limite diário (5 distintos): 6º ativo é paywall; degustação segue aberta');
+    const a4 = await getJson(appPort, '/api/analyze?ticker=BBAS3', H);
+    const a5 = await getJson(appPort, '/api/analyze?ticker=ITUB4', H);
+    const a6 = await getJson(appPort, '/api/analyze?ticker=MGLU3', H);
+    check('4º e 5º ativos distintos: 200 (parciais)', a4.status === 200 && a5.status === 200 && a4.body.tasting === false && a5.body.tasting === false, { a4: a4.status, a5: a5.status });
+    check('6º ativo distinto: 402 paywall', a6.status === 402 && a6.body.error.type === 'paywall', a6.status);
+    const aRepeat = await getJson(appPort, '/api/analyze?ticker=PETR4', H);
+    check('revisita à degustação após o limite: 200 e COMPLETA', aRepeat.status === 200 && aRepeat.body.tasting === true && aRepeat.body.score.whatMoves !== null, { status: aRepeat.status, tasting: aRepeat.body.tasting });
+
+    console.log('\n[8] Trava anti-bug (e erro não consome vaga nem degustação)');
+    const troc = await getJson(appPort, '/api/analyze?ticker=TROC4', 'teste-trava');
+    check('símbolo trocado: 502 symbol_mismatch', troc.status === 502 && troc.body.error.type === 'symbol_mismatch', { status: troc.status, body: troc.body });
+    const bad = await getJson(appPort, '/api/analyze?ticker=XX', 'teste-trava');
+    check('código inválido: 400', bad.status === 400, bad.status);
+    const uTrava = await getJson(appPort, '/api/usage', 'teste-trava');
+    check('análise com erro NÃO consumiu vaga nem a degustação', uTrava.body.used === 0 && uTrava.body.tastingUsed === false, uTrava.body);
+    const petrTrava = await getJson(appPort, '/api/analyze?ticker=PETR4', 'teste-trava');
+    check('1ª análise válida após o erro é a degustação (completa)', petrTrava.status === 200 && petrTrava.body.tasting === true, { status: petrTrava.status, tasting: petrTrava.body.tasting });
+
+    console.log('\n[9] /api/config — anúncios desligados por padrão');
+    const cfg = await getJson(appPort, '/api/config');
+    check('ads.enabled = false', cfg.body.ads && cfg.body.ads.enabled === false, cfg.body.ads);
+    check('slots vazios quando desligado', cfg.body.ads.slots.search === '' && cfg.body.ads.slots.result === '');
+
+    console.log('\n[10] Assinatura (stub honesto do Play Billing)');
+    const st = await getJson(appPort, '/api/subscription/status', H);
+    check('status: plan free, trial 7 dias', st.body.plan === 'free' && st.body.trialDays === 7, st.body);
+    const verifyRes = await fetch(`http://127.0.0.1:${appPort}/api/subscription/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Id': H },
+      body: JSON.stringify({ purchaseToken: 'token-falso' }),
+    });
+    const verifyBody = await verifyRes.json().catch(() => null);
+    check('verify: 501 play_billing_not_configured', verifyRes.status === 501 && verifyBody.error.type === 'play_billing_not_configured', { status: verifyRes.status, body: verifyBody });
+
+    console.log('\n[11] Front: paywall com benefícios, preços e a degustação diária');
+    const homeRes = await fetch(`http://127.0.0.1:${appPort}/`);
+    const home = await homeRes.text();
+    check('página inicial 200', homeRes.status === 200, homeRes.status);
+    check('paywall cita R$ 9,90 (fundador)', home.includes('R$ 9,90'));
+    check('paywall cita 500 primeiros', home.includes('500 primeiros'));
+    check('paywall cita R$ 19,90 (cheio)', home.includes('R$ 19,90'));
+    check('paywall cita 7 dias grátis', home.includes('7 dias grátis'));
+    check('benefício: o que faria a nota mudar', home.includes('o que faria a nota mudar'));
+    check('benefício: comparador', home.includes('Comparador'));
+    check('benefício: sem anúncios', home.includes('Sem anúncios'));
+    check('paywall menciona 1 análise completa grátis por dia', home.includes('1 análise completa grátis'));
+    check('comparador marcado como Pro', home.includes('pro-badge'));
+    check('slot de anúncio existe no HTML (oculto)', home.includes('id="adSlotSearch"'));
+    const appJsRes = await fetch(`http://127.0.0.1:${appPort}/app.js`);
+    const appJs = await appJsRes.text();
+    check('front tem o selo "Degustação completa de hoje"', appJs.includes('Degustação completa de hoje'));
+    check('front mostra o estado da degustação no chip de uso', appJs.includes('tastingSymbol'));
+
+    console.log('\n[12] Unidade — lib/gating.js: assinante, degustação e parcial');
+    const fullPayload = {
+      symbol: 'HGLG11', isFii: true, price: 160.2,
+      indicators: [{ key: 'pvp' }, { key: 'assetsCount' }, { key: 'fundType' }],
+      fiiPanel: { vacancy: { display: '5,00%', source: 'brapi.dev' } },
+      score: {
+        score: 80, summary: 'ok', whatMoves: { up: ['x'], down: [], missing: [] },
+        criteria: [{ key: 'pvp' }], pros: ['a', 'b', 'c'], cons: ['d', 'e', 'f'], warnings: ['g', 'h'],
+      },
+    };
+    const pro = applyPlanGating(fullPayload, true);
+    check('pro: plan = pro, locked = null, tasting = false', pro.plan === 'pro' && pro.locked === null && pro.tasting === false);
+    check('pro: whatMoves preservado', pro.score.whatMoves !== null);
+    check('pro: criteria preservado', pro.score.criteria.length === 1);
+    check('pro: listas completas', pro.score.pros.length === 3 && pro.score.cons.length === 3 && pro.score.warnings.length === 2);
+    check('pro: fiiPanel completo', pro.fiiPanel.vacancy.display === '5,00%');
+    const tasting = applyPlanGating(fullPayload, false, { tasting: true });
+    check('degustação: plan = free, tasting = true, locked = null', tasting.plan === 'free' && tasting.tasting === true && tasting.locked === null);
+    check('degustação: conteúdo integral (whatMoves, criteria, fiiPanel, listas)', tasting.score.whatMoves !== null && tasting.score.criteria.length === 1 && tasting.fiiPanel.vacancy.display === '5,00%' && tasting.score.pros.length === 3 && tasting.score.warnings.length === 2);
+    check('degustação: indicadores do painel presentes', tasting.indicators.some((i) => i.key === 'assetsCount'));
+    const free = applyPlanGating(fullPayload, false);
+    check('free parcial: tasting = false', free.tasting === false, free.tasting);
+    check('free: payload original NÃO foi mutado', fullPayload.score.whatMoves !== null && fullPayload.fiiPanel.vacancy.display === '5,00%');
+    check('free: listas cortadas (2/2/1)', free.score.pros.length === 2 && free.score.cons.length === 2 && free.score.warnings.length === 1);
+  } finally {
+    child.kill();
+  }
+
+  console.log('\n[13] Híbrido com limite curto (FREE_DAILY_LIMIT=2): 1 completa + 1 parcial + paywall');
+  const shortPort = 3474;
+  const shortApp = await startApp({
+    PORT: String(shortPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    FREE_DAILY_LIMIT: '2',
+  });
+  try {
+    await waitReady(shortPort);
+    const L = 'teste-limite-curto';
+    const l1 = await getJson(shortPort, '/api/analyze?ticker=PETR4', L);
+    const l2 = await getJson(shortPort, '/api/analyze?ticker=VALE3', L);
+    const l3 = await getJson(shortPort, '/api/analyze?ticker=BBAS3', L);
+    const lRepeat = await getJson(shortPort, '/api/analyze?ticker=PETR4', L);
+    check('1º ativo: 200 e degustação completa', l1.status === 200 && l1.body.tasting === true, { status: l1.status, tasting: l1.body.tasting });
+    check('2º ativo: 200 e parcial', l2.status === 200 && l2.body.tasting === false && l2.body.score.whatMoves === null, { status: l2.status, tasting: l2.body.tasting });
+    check('3º ativo distinto: 402 paywall', l3.status === 402 && l3.body.error.type === 'paywall', l3.status);
+    check('repetir a degustação: 200 (não consome)', lRepeat.status === 200 && lRepeat.body.tasting === true, lRepeat.status);
+  } finally {
+    shortApp.child.kill();
+  }
+
+  console.log('\n[14] Sem chave configurada — server_not_configured');
+  const noKeyPort = 3472;
+  const noKey = await startApp({ PORT: String(noKeyPort), BRAPI_BASE_URL: mockBase });
+  try {
+    await waitReady(noKeyPort);
+    const nk = await getJson(noKeyPort, '/api/analyze?ticker=PETR4', 'teste-sem-chave');
+    check('HTTP 503 server_not_configured', nk.status === 503 && nk.body.error.type === 'server_not_configured', { status: nk.status, body: nk.body });
+    const nkCmp = await getJson(noKeyPort, '/api/compare?a=PETR4&b=VALE3', 'teste-sem-chave');
+    check('compare sem chave: 503 (antes do paywall)', nkCmp.status === 503, nkCmp.status);
+  } finally {
+    noKey.child.kill();
+  }
+
+  console.log('\n[15] Anúncios ligados — /api/config expõe os slots configurados');
+  const adsPort = 3473;
+  const adsApp = await startApp({
+    PORT: String(adsPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    ADMOB_ENABLED: 'true',
+    ADMOB_SLOT_SEARCH: 'ca-app-pub-teste/111',
+    ADMOB_SLOT_RESULT: 'ca-app-pub-teste/222',
+  });
+  try {
+    await waitReady(adsPort);
+    const cfgAds = await getJson(adsPort, '/api/config');
+    check('ads.enabled = true', cfgAds.body.ads.enabled === true, cfgAds.body.ads);
+    check('slot da busca exposto', cfgAds.body.ads.slots.search === 'ca-app-pub-teste/111', cfgAds.body.ads.slots);
+    check('slot da análise exposto', cfgAds.body.ads.slots.result === 'ca-app-pub-teste/222', cfgAds.body.ads.slots);
+  } finally {
+    adsApp.child.kill();
+  }
+
+  console.log('\n[16] Carteira detalhada de FIIs (informe trimestral da CVM, rotas v2)');
+  const detPort = 3475;
+  const detApp = await startApp({
+    PORT: String(detPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    FREE_DAILY_LIMIT: '5',
+  });
+  try {
+    await waitReady(detPort);
+    const C = 'teste-carteira';
+    const det = await getJson(detPort, '/api/analyze?ticker=HGLG11', C);
+  check('tijolo na degustação: HTTP 200 e tasting = true', det.status === 200 && det.body.tasting === true, { status: det.status, tasting: det.body.tasting });
+  const fp = det.body.fiiPortfolio;
+  check('fiiPortfolio presente na degustação', fp !== null && typeof fp === 'object', fp);
+  check('referência do informe: 2026-09-30 / set/2026', fp && fp.referenceDate === '2026-09-30' && fp.referenceDisplay === 'set/2026', fp && { referenceDate: fp.referenceDate, referenceDisplay: fp.referenceDisplay });
+  check('totalItems do informe = 5', fp && fp.totalItems === 5, fp && fp.totalItems);
+  check('alocações: 3 classes', fp && Array.isArray(fp.allocations) && fp.allocations.length === 3, fp && fp.allocations);
+  const allocCri = fp && fp.allocations.find((a) => a.assetClass === 'cri');
+  const allocRe = fp && fp.allocations.find((a) => a.assetClass === 'real_estate');
+  check('alocação CRI: 75,00% do valor declarado', allocCri && allocCri.pctDisplay === '75,00%', allocCri);
+  check('alocação imóveis: valor e percentual null (NUNCA 0%)', allocRe && allocRe.value === null && allocRe.pct === null && allocRe.pctDisplay === null, allocRe);
+  check('imóveis: 2 itens, maior receita primeiro', fp && fp.properties.length === 2 && fp.properties[0].name === 'Galpão Logístico A', fp && fp.properties.map((p) => p.name));
+  check('imóvel A: endereço, área e participação na receita formatados', fp && fp.properties[0].address.includes('Cajamar/SP') && fp.properties[0].areaDisplay === '100.000,00 m²' && fp.properties[0].revenueShareDisplay === '60,00%', fp && fp.properties[0]);
+  check('imóvel B: inadimplência null na fonte continua null (não vira 0%)', fp && fp.properties[1].delinquency === null && fp.properties[1].delinquencyDisplay === null, fp && fp.properties[1]);
+  check('imóvel B: vacância 10,00%', fp && fp.properties[1].vacancyDisplay === '10,00%', fp && fp.properties[1]);
+  check('ativos financeiros: 2 CRIs com emissor', fp && fp.financialAssets.length === 2 && fp.financialAssets[0].issuer === 'SECURITIZADORA X', fp && fp.financialAssets);
+  check('fundos investidos: 1 item (XPML11)', fp && fp.fundHoldings.length === 1 && fp.fundHoldings[0].name.includes('XPML11'), fp && fp.fundHoldings);
+
+  const detRepeat = await getJson(detPort, '/api/analyze?ticker=HGLG11', C);
+  check('revisita (cache): carteira detalhada continua presente', detRepeat.body.cached === true && detRepeat.body.fiiPortfolio !== null, { cached: detRepeat.body.cached, fiiPortfolio: detRepeat.body.fiiPortfolio === null ? null : 'presente' });
+
+  const partial2 = await getJson(detPort, '/api/analyze?ticker=HCTR11', C);
+  check('papel como 2ª análise (parcial): fiiPortfolio = null', partial2.status === 200 && partial2.body.fiiPortfolio === null, { status: partial2.status, fiiPortfolio: partial2.body.fiiPortfolio });
+
+  const P = 'teste-papel';
+  const papel = await getJson(detPort, '/api/analyze?ticker=HCTR11', P);
+  const fpp = papel.body.fiiPortfolio;
+  check('papel na degustação: HTTP 200, tasting = true, detalhe presente', papel.status === 200 && papel.body.tasting === true && fpp !== null, { status: papel.status, tasting: papel.body.tasting });
+  check('papel: 3 CRIs com emissor, maior valor primeiro', fpp && fpp.financialAssets.length === 3 && fpp.financialAssets[0].issuer === 'SECURITIZADORA A' && fpp.financialAssets[0].value === 500000, fpp && fpp.financialAssets.map((a) => a.issuer));
+  check('papel: alocação CRI = 90,00% e LCI rotulada', fpp && fpp.allocations.find((a) => a.assetClass === 'cri').pctDisplay === '90,00%' && fpp.allocations.find((a) => a.assetClass === 'lci').label.includes('LCIs'), fpp && fpp.allocations);
+  check('papel: CRI com vencimento preservado', fpp && fpp.financialAssets[0].maturityDate === '2030-01-15', fpp && fpp.financialAssets[0]);
+  check('papel: lista de imóveis vazia (fundo sem imóveis)', fpp && Array.isArray(fpp.properties) && fpp.properties.length === 0);
+
+  const S = 'teste-sem-detalhe';
+  const semDet = await getJson(detPort, '/api/analyze?ticker=KNRI11', S);
+  check('fundo sem detalhe na fonte: análise 200, painel completo, fiiPortfolio = null', semDet.status === 200 && semDet.body.isFii === true && semDet.body.fiiPanel && !semDet.body.fiiPanel.locked && semDet.body.fiiPortfolio === null, { status: semDet.status, fiiPortfolio: semDet.body.fiiPortfolio });
+
+  const D = 'teste-divergente';
+  const div = await getJson(detPort, '/api/analyze?ticker=MXRF11', D);
+  check('símbolo divergente nas rotas v2: análise 200 e detalhe ignorado (null)', div.status === 200 && div.body.symbol === 'MXRF11' && div.body.fiiPortfolio === null, { status: div.status, symbol: div.body.symbol, fiiPortfolio: div.body.fiiPortfolio });
+
+  const F = 'teste-fallback';
+  const fb = await getJson(detPort, '/api/analyze?ticker=FALL11', F);
+  check('fallback: /properties divergente, imóveis vêm da carteira', fb.status === 200 && fb.body.fiiPortfolio !== null && fb.body.fiiPortfolio.properties.length === 1 && fb.body.fiiPortfolio.properties[0].name === 'Imóvel Único', { status: fb.status, fiiPortfolio: fb.body.fiiPortfolio });
+  check('fallback: referência vem da carteira (jun/2026)', fb.body.fiiPortfolio && fb.body.fiiPortfolio.referenceDate === '2026-06-30' && fb.body.fiiPortfolio.referenceDisplay === 'jun/2026', fb.body.fiiPortfolio && fb.body.fiiPortfolio.referenceDisplay);
+
+  console.log('\n[17] Unidade — lib/gating.js com a carteira detalhada');
+  const fpPayload = {
+    symbol: 'HGLG11', isFii: true,
+    indicators: [{ key: 'pvp' }, { key: 'assetsCount' }],
+    fiiPanel: { vacancy: { display: '5,00%', source: 'brapi.dev' } },
+    fiiPortfolio: { referenceDate: '2026-09-30', properties: [{ name: 'Galpão A' }], financialAssets: [{ name: 'CRI X' }] },
+    score: {
+      score: 80, summary: 'ok', whatMoves: { up: ['x'], down: [], missing: [] },
+      criteria: [{ key: 'pvp' }], pros: ['a'], cons: ['b'], warnings: ['c'],
+    },
+  };
+  const proFp = applyPlanGating(fpPayload, true);
+  check('pro: fiiPortfolio integral', proFp.fiiPortfolio !== null && proFp.fiiPortfolio.properties.length === 1);
+  const tastingFp = applyPlanGating(fpPayload, false, { tasting: true });
+  check('degustação: fiiPortfolio integral', tastingFp.fiiPortfolio !== null && tastingFp.fiiPortfolio.financialAssets.length === 1);
+  const freeFp = applyPlanGating(fpPayload, false);
+  check('free parcial: fiiPortfolio = null e locked.fiiPortfolio = true', freeFp.fiiPortfolio === null && freeFp.locked.fiiPortfolio === true, { fiiPortfolio: freeFp.fiiPortfolio, locked: freeFp.locked });
+  check('free parcial: payload original NÃO foi mutado', fpPayload.fiiPortfolio !== null && fpPayload.fiiPortfolio.properties.length === 1);
+
+  console.log('\n[18] Front: carteira detalhada renderizável');
+  const appJs2Res = await fetch(`http://127.0.0.1:${detPort}/app.js`);
+  const appJs2 = await appJs2Res.text();
+  check('front tem o botão "Ver a carteira detalhada"', appJs2.includes('Ver a carteira detalhada'));
+  check('front renderiza o bloco portfolioDetail', appJs2.includes('portfolioDetail'));
+  check('front mostra a referência do informe trimestral', appJs2.includes('informe trimestral da CVM'));
+  const cssRes = await fetch(`http://127.0.0.1:${detPort}/style.css`);
+  const css = await cssRes.text();
+  check('CSS tem os estilos da carteira (.portfolio)', css.includes('.portfolio'));
+  } finally {
+    detApp.child.kill();
+  }
+
+  mock.close();
+  console.log(`\nResultado: ${passed} passaram, ${failed} falharam.`);
+  process.exit(failed === 0 ? 0 : 1);
+})().catch((err) => {
+  console.error('Erro fatal na suíte:', err);
+  process.exit(1);
+});
