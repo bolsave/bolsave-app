@@ -40,7 +40,7 @@
  *   AUSENTE (null) no parcial do gratuito, fundo sem detalhe não quebra
  *   a análise, símbolo divergente nas rotas novas é ignorado e a lista
  *   de imóveis cai para a da carteira quando /properties diverge.
- * - CLASSIFICAÇÃO DE FII EM QUATRO ETAPAS (correções de 2026-12-21):
+ * - CLASSIFICAÇÃO DE FII EM SEIS ETAPAS (correções de 2026-12-21):
  *   a cotação classifica na etapa 1; o setor "Fundos Imobiliários"
  *   e/ou a confirmação da rota /v2/fii/indicators classificam na
  *   etapa 2, que também preenche os indicadores do fundo que a
@@ -61,7 +61,23 @@
  *   ETF (BOVA11) é sondado nas duas rotas, recebe { fiis: [] } e
  *   segue como antes; ações comuns (PETR4, VALE3) NUNCA são
  *   sondadas em rota nenhuma — contadores de chamadas do mock
- *   provam os comportamentos.
+ *   provam os comportamentos. ETAPA 6 (medição sobre os 40 fundos
+ *   fora da cobertura): STAY11, MAGM11 e RJDA11 são FIIs de verdade
+ *   que o Status Invest exibe completos dos dados de mercado — e a
+ *   cotação deles traz os mesmos dados —, mas NENHUMA sonda os
+ *   reconhece (sem setor, sem campo de fundo, fora do indicators e
+ *   sem carteira). Quem os reconhece é o NOME OFICIAL na cotação
+ *   (longName/shortName): "Fundo de Investimento Imobiliário",
+ *   "Fiagro"/a forma agroindustrial completa ou o token delimitado
+ *   "FII" — formas registrais da CVM, casadas sem acento/caixa e
+ *   nunca por substring solta. Saem FII com nota pelos dados da
+ *   cotação (P/VP + DY + liquidez = 3/5, com teto), valor
+ *   patrimonial por cota do bookValue das estatísticas e
+ *   fiiPortfolio null (as rotas da CVM não os cobrem — ausência
+ *   honesta); o tipo só sai do nome quando inequívoco (Fiagro).
+ *   Falsos positivos barrados por fixture: BOVA11 ("Fundo de
+ *   Índice" não é expressão regulada) e IMOB11, incorporadora com
+ *   "Imobiliária" no nome social (segue ação, nota de ação).
  * - ETAPA 5 — FALLBACK DE LIQUIDEZ (correção de 2026-12-21, medida
  *   nos payloads reais de produção): os 53 fundos classificados
  *   pelas etapas 3–4 exibiam P/VP, DY, consistência e nº de ativos,
@@ -248,7 +264,10 @@ const MOCK_QUOTES = {
   // BTCI11: FII de papel (BTG Pactual Crédito Imobiliário) — o caso
   // REAL da ETAPA 4 (reteste em produção de 2026-12-21). A cotação
   // não traz NENHUM campo próprio de fundo e nem sequer o SETOR (sem
-  // summaryProfile): só DY e P/VP diretos. E, medido em produção, a
+  // summaryProfile): só DY e P/VP diretos — e o bookValue nas
+  // estatísticas (o valor patrimonial por cota, o "VP" exibido em
+  // produção: 10,42 / 0,92 ≈ 11,33), que alimenta o navPerShare do
+  // painel quando a rota v2 não o traz. E, medido em produção, a
   // rota /v2/fii/indicators NÃO o devolve (a etapa 3 não basta) —
   // quem o confirma como fundo é a CARTEIRA do informe da CVM
   // (etapa 4). Sem as sondas, ele era tratado como ação (cobertura
@@ -259,7 +278,7 @@ const MOCK_QUOTES = {
     regularMarketPrice: 10.42,
     regularMarketChangePercent: 0.85,
     priceToBook: 0.92,
-    defaultKeyStatistics: { dividendYield: 0.115 },
+    defaultKeyStatistics: { dividendYield: 0.115, bookValue: 11.33 },
     averageDailyVolume3Month: 4200000,
     dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
   },
@@ -325,10 +344,105 @@ const MOCK_QUOTES = {
     defaultKeyStatistics: { dividendYield: 0.12 },
     dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
   },
+  // STAY11: FII de verdade (Stay) — o caso REAL da ETAPA 6 (medição
+  // de 2026-12-21 sobre os 40 fundos fora da cobertura). O Status
+  // Invest o exibe completo (DY 11,03%, P/VP 0,46, VP por cota
+  // R$ 103,20, liquidez ~R$ 93 mil/dia) a partir dos dados de
+  // mercado — e a cotação da brapi traz os MESMOS dados. Mas a
+  // cotação não traz NENHUM campo de fundo nem o setor (sem
+  // summaryProfile), a rota /v2/fii/indicators NÃO o devolve (sem
+  // fixture lá) e a carteira do informe NÃO existe para ele (sem
+  // fixture no portfolio): as etapas 1–4 falham todas. Quem o
+  // reconhece é o NOME OFICIAL na cotação — "Fundo de Investimento
+  // Imobiliário" (etapa 6). O bookValue das estatísticas (R$ 103,20)
+  // alimenta o valor patrimonial por cota do painel.
+  STAY11: {
+    symbol: 'STAY11',
+    longName: 'Stay Fundo de Investimento Imobiliário',
+    shortName: 'STAY FII',
+    regularMarketPrice: 47.8,
+    regularMarketChangePercent: 0.1,
+    priceToBook: 0.46,
+    defaultKeyStatistics: { dividendYield: 0.1103, bookValue: 103.2 },
+    averageDailyVolume3Month: 93056,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.44, 12) },
+  },
+  // MAGM11: FII de verdade (MAG Ativos Imobiliários) — o outro caso
+  // REAL da ETAPA 6. Idem STAY11: cotação sem campo de fundo, sem
+  // setor, fora do indicators e sem carteira (sem fixtures nas rotas
+  // v2). O nome traz o TOKEN delimitado "FII" (etapa 6). bookValue
+  // R$ 10,13 (o VP por cota que o Status Invest exibe); DY 15,79%
+  // (extremo — tratado como atenção na nota, mas o critério conta na
+  // cobertura); liquidez média baixíssima (R$ 1.186/dia) e, mesmo
+  // assim, presente: a nota sai com 3/5.
+  MAGM11: {
+    symbol: 'MAGM11',
+    longName: 'MAG Ativos Imobiliários Multiestratégia FII',
+    shortName: 'MAGM11',
+    regularMarketPrice: 9.85,
+    regularMarketChangePercent: 0,
+    priceToBook: 0.97,
+    defaultKeyStatistics: { dividendYield: 0.1579, bookValue: 10.13 },
+    averageDailyVolume3Month: 1186,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.13, 12) },
+  },
+  // RJDA11: FII de verdade — o terceiro caso REAL da ETAPA 6, também
+  // pelo token "FII" no nome oficial. Sem setor, sem campo de fundo,
+  // fora do indicators e sem carteira (sem fixtures nas rotas v2).
+  RJDA11: {
+    symbol: 'RJDA11',
+    longName: 'Rio Bravo Dívida Ativa FII',
+    shortName: 'RJDA11',
+    regularMarketPrice: 12.4,
+    regularMarketChangePercent: -0.32,
+    priceToBook: 0.88,
+    defaultKeyStatistics: { dividendYield: 0.121, bookValue: 14.09 },
+    averageDailyVolume3Month: 45000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.125, 12) },
+  },
+  // AGRO11 (fixture): FIAGRO que NENHUMA sonda alcança — sem setor,
+  // sem campo de fundo, fora do indicators e SEM carteira (diferente
+  // dos FIAGROs das etapas 4–5, que a carteira confirmava). O nome
+  // oficial completo o denuncia: "Fundo de Investimento nas Cadeias
+  // Produtivas Agroindustriais" (etapa 6) — e o TIPO sai do nome:
+  // Fiagro. Sem averageDailyVolume*: a liquidez vem do fallback da
+  // etapa 5 (150.000 cotas × R$ 8,60 = R$ 1.290.000).
+  AGRO11: {
+    symbol: 'AGRO11',
+    longName: 'Agro Vale Fundo de Investimento nas Cadeias Produtivas Agroindustriais',
+    shortName: 'AGRO FIAGRO',
+    regularMarketPrice: 8.6,
+    regularMarketChangePercent: 0.22,
+    regularMarketVolume: 150000,
+    priceToBook: 0.94,
+    defaultKeyStatistics: { dividendYield: 0.132, bookValue: 9.15 },
+    dividendsData: { cashDividends: recentMonthlyDividends(0.095, 12) },
+  },
+  // IMOB11 (fixture): INCORPORADORA com "Imobiliária" no nome social
+  // e ticker terminado em 11 (units) — o FALSO POSITIVO que a ETAPA 6
+  // não pode cometer. O nome NÃO traz nenhuma expressão regulada
+  // ("Fundo de Investimento Imobiliário", "Fiagro", a forma
+  // agroindustrial) nem o token "FII": segue AÇÃO, com nota pelos
+  // critérios de ação. As etapas 3–4 a sondam (sufixo 11) e as rotas
+  // voltam vazias, como para qualquer ticker 11 não coberto.
+  IMOB11: {
+    symbol: 'IMOB11',
+    longName: 'Construtora Horizonte Imobiliária S.A.',
+    shortName: 'HORIZONTE ON',
+    regularMarketPrice: 22.3,
+    regularMarketChangePercent: 0.9,
+    priceEarnings: 8.4,
+    priceToBook: 1.35,
+    defaultKeyStatistics: { dividendYield: 0.03 },
+    financialData: { returnOnEquity: 0.14, profitMargins: 0.09, debtToEquity: 85 },
+    averageDailyVolume3Month: 800000,
+    summaryProfile: { sector: 'Real Estate', industry: 'Real Estate - Development' },
+  },
   // BOVA11: ETF (fora de escopo por decisão de produto). Termina em
   // 11, então a etapa 3 SONDA a rota v2 — que responde { fiis: [] } —
   // e ele segue exatamente como antes: não-FII, nota suprimida por
-  // cobertura 0, sem erro.
+  // cobertura 0, sem erro. E a ETAPA 6 também não o classifica:
+  // "Fundo de Índice" não é nenhuma das expressões reguladas.
   BOVA11: {
     symbol: 'BOVA11',
     longName: 'iShares Ibovespa Fundo de Índice',
@@ -652,6 +766,9 @@ const MOCK_FII_PORTFOLIO = {
  * - KNCA11, SNAG11 e RZAG11 (ETAPA 5): idem — SEM fixture aqui; a
  *   classificação vem da carteira (etapa 4) e o que muda entre eles
  *   é só o volume da cotação (seções [24] e [25]);
+ * - STAY11, MAGM11, RJDA11, AGRO11 e IMOB11 (ETAPA 6): idem — SEM
+ *   fixture aqui NEM no portfolio; quem decide é o nome oficial da
+ *   cotação (seção [26]);
  * - demais tickers: sem fixture — a rota responde { fiis: [] } e a
  *   análise segue só com a cotação, como antes.
  */
@@ -1033,7 +1150,7 @@ async function getJson(port, route, deviceId) {
     check('P/VP da COTAÇÃO (0,92)', btInd('pvp') && btInd('pvp').display === '0,92', btInd('pvp'));
     check('liquidez (cotação): R$ 4.200.000', btInd('liquidity') && btInd('liquidity').display === `R$${NBSP}4.200.000`, btInd('liquidity'));
     check('consistência dos rendimentos: 12 pagamentos em 12 meses', btInd('consistency') && btInd('consistency').display === '12 pagamentos em 12 meses', btInd('consistency'));
-    check('sem indicators: valor patrimonial por cota NÃO entra na grade (ausência honesta)', btInd('navPerShare') === undefined, btInd('navPerShare'));
+    check('valor patrimonial por cota vem do bookValue da COTAÇÃO (R$ 11,33) — a rota v2 não o trouxe', btInd('navPerShare') && btInd('navPerShare').display === `R$${NBSP}11,33`, btInd('navPerShare'));
     check('sem indicators: alavancagem NÃO entra na grade (ausência honesta)', btInd('leverage') === undefined, btInd('leverage'));
     check('sem indicators: patrimônio e cotistas NÃO entram na grade', btInd('equity') === undefined && btInd('totalInvestors') === undefined, { equity: btInd('equity'), totalInvestors: btInd('totalInvestors') });
     check('fiiPanel presente e completo (não é { locked })', bt.body.fiiPanel && !bt.body.fiiPanel.locked && typeof bt.body.fiiPanel.fundType === 'object', bt.body.fiiPanel);
@@ -1129,6 +1246,69 @@ async function getJson(port, route, deviceId) {
     check('RZAG11: classificado como FII/FIAGRO pela ETAPA 4 (isFii = true)', rz.body.isFii === true, rz.body.isFii);
     check('RZAG11: volume ZERO não vira liquidez (indicador ausente — nunca 0)', rzInd('liquidity') === undefined, rzInd('liquidity'));
     check('RZAG11: cobertura 2 de 5 e nota SUPRIMIDA', rz.body.score.criteriaCount === 2 && rz.body.score.criteriaTotal === 5 && rz.body.score.score === null, { count: rz.body.score.criteriaCount, total: rz.body.score.criteriaTotal, score: rz.body.score.score });
+
+    console.log('\n[26] STAY11/MAGM11/RJDA11 — ETAPA 6: o nome oficial classifica o fundo que nenhuma sonda alcança');
+    const syPortBefore = MOCK_PORTFOLIO_CALLS.STAY11 || 0;
+    const sy = await getJson(appPort, '/api/analyze?ticker=STAY11', 'teste-stay11');
+    const syInd = (key) => sy.body.indicators.find((i) => i.key === key);
+    check('STAY11: HTTP 200', sy.status === 200, sy.status);
+    check('STAY11: cotação sem setor (sector = null): nenhum sinal nas etapas 1–2', sy.body.sector == null, sy.body.sector);
+    check('STAY11: a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.STAY11 || 0) >= 1, MOCK_INDICATOR_CALLS.STAY11);
+    check('STAY11: a etapa 4 sondou a carteira (delta ≥ 1) — e ela voltou VAZIA', (MOCK_PORTFOLIO_CALLS.STAY11 || 0) - syPortBefore >= 1, MOCK_PORTFOLIO_CALLS.STAY11);
+    check('STAY11: classificado como FII pela ETAPA 6 (nome oficial: "Fundo de Investimento Imobiliário")', sy.body.isFii === true, sy.body.isFii);
+    check('STAY11: degustação completa (tasting = true)', sy.body.tasting === true, sy.body.tasting);
+    check('STAY11: preço com centavos: R$ 47,80', sy.body.priceDisplay === `R$${NBSP}47,80`, sy.body.priceDisplay);
+    check('STAY11: nota EXIBIDA (não é "Dados insuficientes")', typeof sy.body.score.score === 'number' && sy.body.score.label !== 'Dados insuficientes', sy.body.score && { score: sy.body.score.score, label: sy.body.score.label });
+    const syKeys = sy.body.score.criteria.map((c) => c.key);
+    check('STAY11: critérios da nota são os de FII presentes (pvp/dy/liquidity)', ['pvp', 'dy', 'liquidity'].every((k) => syKeys.includes(k)), syKeys);
+    check('STAY11: nenhum critério de AÇÃO na nota (pl/roe/margin/debt)', !syKeys.some((k) => ['pl', 'roe', 'margin', 'debt'].includes(k)), syKeys);
+    check('STAY11: cobertura 3 de 5 (vacância e alavancagem não existem para ele na fonte)', sy.body.score.criteriaCount === 3 && sy.body.score.criteriaTotal === 5, { count: sy.body.score.criteriaCount, total: sy.body.score.criteriaTotal });
+    check('STAY11: DY da COTAÇÃO (11,03%)', syInd('dy') && syInd('dy').display === '11,03%', syInd('dy'));
+    check('STAY11: P/VP da COTAÇÃO (0,46)', syInd('pvp') && syInd('pvp').display === '0,46', syInd('pvp'));
+    check('STAY11: liquidez da COTAÇÃO (R$ 93.056)', syInd('liquidity') && syInd('liquidity').display === `R$${NBSP}93.056`, syInd('liquidity'));
+    check('STAY11: valor patrimonial por cota vem do bookValue da cotação (R$ 103,20)', syInd('navPerShare') && syInd('navPerShare').display === `R$${NBSP}103,20`, syInd('navPerShare'));
+    check('STAY11: consistência dos rendimentos: 12 pagamentos em 12 meses', syInd('consistency') && syInd('consistency').display === '12 pagamentos em 12 meses', syInd('consistency'));
+    check('STAY11: fiiPanel presente e completo (não é { locked })', sy.body.fiiPanel && !sy.body.fiiPanel.locked && typeof sy.body.fiiPanel.fundType === 'object', sy.body.fiiPanel);
+    check('STAY11: painel — valor patrimonial por cota R$ 103,20', sy.body.fiiPanel.navPerShare.display === `R$${NBSP}103,20`, sy.body.fiiPanel.navPerShare);
+    check('STAY11: painel — vacância display null (não informado — as rotas da CVM não o cobrem)', sy.body.fiiPanel.vacancy.display === null, sy.body.fiiPanel.vacancy);
+    check('STAY11: painel — inadimplência display null (não informado)', sy.body.fiiPanel.defaultRate.display === null, sy.body.fiiPanel.defaultRate);
+    check('STAY11: painel — tipo display null (o nome não diz o segmento — nunca inventado)', sy.body.fiiPanel.fundType.display === null, sy.body.fiiPanel.fundType);
+    check('STAY11: fiiPortfolio = null (sem carteira na fonte — ausência honesta)', sy.body.fiiPortfolio === null, sy.body.fiiPortfolio);
+    const mg = await getJson(appPort, '/api/analyze?ticker=MAGM11', 'teste-magm11');
+    const mgInd = (key) => mg.body.indicators.find((i) => i.key === key);
+    check('MAGM11: HTTP 200', mg.status === 200, mg.status);
+    check('MAGM11: classificado como FII pela ETAPA 6 (token "FII" no nome oficial)', mg.body.isFii === true, mg.body.isFii);
+    check('MAGM11: nota EXIBIDA (não é "Dados insuficientes")', typeof mg.body.score.score === 'number' && mg.body.score.label !== 'Dados insuficientes', mg.body.score && { score: mg.body.score.score, label: mg.body.score.label });
+    check('MAGM11: cobertura 3 de 5 (pvp/dy/liquidity)', mg.body.score.criteriaCount === 3 && mg.body.score.criteriaTotal === 5, { count: mg.body.score.criteriaCount, total: mg.body.score.criteriaTotal });
+    check('MAGM11: DY da COTAÇÃO (15,79% — extremo, tratado como atenção)', mgInd('dy') && mgInd('dy').display === '15,79%', mgInd('dy'));
+    check('MAGM11: valor patrimonial por cota vem do bookValue (R$ 10,13)', mgInd('navPerShare') && mgInd('navPerShare').display === `R$${NBSP}10,13`, mgInd('navPerShare'));
+    check('MAGM11: liquidez presente mesmo baixíssima (R$ 1.186)', mgInd('liquidity') && mgInd('liquidity').display === `R$${NBSP}1.186`, mgInd('liquidity'));
+    check('MAGM11: fiiPortfolio = null (sem carteira na fonte)', mg.body.fiiPortfolio === null, mg.body.fiiPortfolio);
+    const rj = await getJson(appPort, '/api/analyze?ticker=RJDA11', 'teste-rjda11');
+    check('RJDA11: HTTP 200', rj.status === 200, rj.status);
+    check('RJDA11: classificado como FII pela ETAPA 6 (token "FII" no nome oficial)', rj.body.isFii === true, rj.body.isFii);
+    check('RJDA11: nota EXIBIDA com cobertura 3 de 5', typeof rj.body.score.score === 'number' && rj.body.score.criteriaCount === 3 && rj.body.score.criteriaTotal === 5, rj.body.score && { score: rj.body.score.score, count: rj.body.score.criteriaCount, total: rj.body.score.criteriaTotal });
+    check('RJDA11: fiiPanel presente e fiiPortfolio = null', rj.body.fiiPanel && !rj.body.fiiPanel.locked && rj.body.fiiPortfolio === null, { panel: !!rj.body.fiiPanel, portfolio: rj.body.fiiPortfolio });
+
+    console.log('\n[27] AGRO11 — ETAPA 6: FIAGRO pelo nome oficial completo, com tipo Fiagro; IMOB11/BOVA11 — os falsos positivos barrados');
+    const ag = await getJson(appPort, '/api/analyze?ticker=AGRO11', 'teste-agro11');
+    const agInd = (key) => ag.body.indicators.find((i) => i.key === key);
+    check('AGRO11: HTTP 200', ag.status === 200, ag.status);
+    check('AGRO11: a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.AGRO11 || 0) >= 1, MOCK_INDICATOR_CALLS.AGRO11);
+    check('AGRO11: classificado como fundo pela ETAPA 6 (nome agroindustrial completo)', ag.body.isFii === true, ag.body.isFii);
+    check('AGRO11: tipo do fundo sai do nome: "Fiagro"', ag.body.fiiPanel.fundType.display === 'Fiagro', ag.body.fiiPanel.fundType);
+    check('AGRO11: liquidez DERIVADA (etapa 5): 150.000 cotas × R$ 8,60 = R$ 1.290.000', agInd('liquidity') && agInd('liquidity').display === `R$${NBSP}1.290.000`, agInd('liquidity'));
+    check('AGRO11: nota EXIBIDA com cobertura 3 de 5', typeof ag.body.score.score === 'number' && ag.body.score.criteriaCount === 3 && ag.body.score.criteriaTotal === 5, ag.body.score && { score: ag.body.score.score, count: ag.body.score.criteriaCount, total: ag.body.score.criteriaTotal });
+    check('AGRO11: valor patrimonial por cota vem do bookValue (R$ 9,15)', agInd('navPerShare') && agInd('navPerShare').display === `R$${NBSP}9,15`, agInd('navPerShare'));
+    check('AGRO11: fiiPortfolio = null (sem carteira na fonte)', ag.body.fiiPortfolio === null, ag.body.fiiPortfolio);
+    const im = await getJson(appPort, '/api/analyze?ticker=IMOB11', 'teste-imob11');
+    check('IMOB11 (incorporadora): HTTP 200', im.status === 200, im.status);
+    check('IMOB11: segue AÇÃO (isFii = false) — "Imobiliária" no nome social NÃO é expressão regulada de fundo', im.body.isFii === false, im.body.isFii);
+    check('IMOB11: sem painel de fundo (fiiPanel = null)', im.body.fiiPanel === null, im.body.fiiPanel);
+    const imKeys = im.body.score.criteria.map((c) => c.key);
+    check('IMOB11: nota pelos critérios de AÇÃO (pl/roe presentes)', typeof im.body.score.score === 'number' && imKeys.includes('pl') && imKeys.includes('roe'), { score: im.body.score.score, keys: imKeys });
+    const bo = await getJson(appPort, '/api/analyze?ticker=BOVA11', 'teste-bova11');
+    check('BOVA11 (ETF): segue NÃO-FII na ETAPA 6 — "Fundo de Índice" não é expressão regulada de FII/FIAGRO', bo.status === 200 && bo.body.isFii === false, { status: bo.status, isFii: bo.body.isFii });
   } finally {
     child.kill();
   }
