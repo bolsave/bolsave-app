@@ -438,6 +438,20 @@ O plano pago será vendido **dentro do app Android** como assinatura da
 Play Store (**Google Play Billing**), com **7 dias de teste grátis**
 configurados na oferta da assinatura no Google Play Console.
 
+> **Rota A aplicada (21/12/2026):** enquanto a cobrança não está ligada,
+> os textos do front dizem a verdade desta versão — o paywall abre com
+> "O Bolsavê Premium está chegando" / "Assinatura em breve, pela Play
+> Store", o botão de assinatura é um botão **desativado** "Premium em
+> breve" (sem ação de compra) e os preços aparecem apenas como **anúncio
+> do lançamento**; a vitrine (`public/index.html`) marca a seção do Pro
+> como "em breve" e enquadra os 7 dias grátis como oferta do lançamento;
+> a política de privacidade descreve assinatura e anúncios como futuros.
+> **Na versão em que o Play Billing for ligado, restaurar os textos
+> completos** (botão de assinar ativo com os 7 dias grátis, subtítulo de
+> venda, nota de cancelamento) no paywall, na vitrine e na privacidade —
+> e virar a declaração de anúncios no Console no mesmo dia em que o
+> AdMob for ativado.
+
 No pacote, a verificação de assinatura está isolada em
 **`lib/subscription.js`**, claramente marcada com `TODO(Play Billing)`:
 
@@ -453,7 +467,8 @@ Para integrar de verdade (quando o app Android for publicado):
 2. No app (TWA), compre com a **Digital Goods API**
    (`window.getDigitalGoodsService('https://play.google.com/billing')`) e
    envie o `purchaseToken` ao servidor — o ponto de entrada já está
-   desenhado em `public/app.js`, no botão "Assinar".
+   desenhado em `public/app.js`, no botão de assinatura do paywall
+   (hoje desativado com "Premium em breve", pela Rota A).
 3. No servidor, valide o token na **Google Play Developer API**
    (`purchases.subscriptionsv2.get`), usando as variáveis
    `GOOGLE_PLAY_PACKAGE_NAME` e `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`,
@@ -760,6 +775,11 @@ atenção:
 
 ## Pendências conhecidas
 
+- **Textos "em breve" da Rota A (21/12/2026):** paywall, vitrine e
+  política de privacidade anunciam a assinatura como lançamento futuro
+  porque a cobrança ainda não existe. Ao ligar o Play Billing, restaurar
+  os textos completos de venda nesses três lugares (ver a nota na seção
+  "Assinatura paga — Google Play Billing").
 - Integração real do Google Play Billing (verificação de recibos no
   servidor) — módulo marcado em `lib/subscription.js`. Enquanto ela não
   existe, **nenhum cliente é Premium neste pacote** (`isSubscriber` =
