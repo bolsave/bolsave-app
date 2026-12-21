@@ -78,6 +78,23 @@
  *   Falsos positivos barrados por fixture: BOVA11 ("Fundo de
  *   Índice" não é expressão regulada) e IMOB11, incorporadora com
  *   "Imobiliária" no nome social (segue ação, nota de ação).
+ *   ETAPA 6.1 (ajuste de 2026-12-21, medido em produção): os
+ *   fundos novos, pela Resolução CVM 175, usam a forma "Classe"
+ *   no nome registral — e o nome oficial REAL do MAGM11 é "MAG
+ *   Multiestrategia CLASSE De Investimento Imobiliario
+ *   Responsabilidade Limitada", sem "Fundo" e sem o token "FII"
+ *   (a fixture do MAGM11 foi refeita fiel a esse nome). O helper
+ *   passa a reconhecer também "Classe de Investimento
+ *   Imobiliário" e as formas de FIAGRO "Classe de Investimento
+ *   nas/em Cadeias Produtivas Agroindustriais", "Classe Fiagro" e
+ *   "Classe de Investimento Fiagro" (tipo Fiagro), com o mesmo
+ *   rigor. Fixtures positivas novas: CAGRO11 ("Classe Fiagro"),
+ *   NAGRO11 ("nas Cadeias") e SAGRO11 ("em Cadeias") — todos com
+ *   nota 3/5 e tipo Fiagro. Negativas obrigatórias: FIDC11
+ *   ("Classe de Investimento em Direitos Creditórios" é FIDC,
+ *   fora de escopo — segue não-FII) e CIDX11 ("Classe de Índice"
+ *   é ETF — segue não-FII); a de empresa com "Imobiliária" solta
+ *   continua sendo a IMOB11.
  * - ETAPA 5 — FALLBACK DE LIQUIDEZ (correção de 2026-12-21, medida
  *   nos payloads reais de produção): os 53 fundos classificados
  *   pelas etapas 3–4 exibiam P/VP, DY, consistência e nº de ativos,
@@ -367,17 +384,22 @@ const MOCK_QUOTES = {
     averageDailyVolume3Month: 93056,
     dividendsData: { cashDividends: recentMonthlyDividends(0.44, 12) },
   },
-  // MAGM11: FII de verdade (MAG Ativos Imobiliários) — o outro caso
-  // REAL da ETAPA 6. Idem STAY11: cotação sem campo de fundo, sem
-  // setor, fora do indicators e sem carteira (sem fixtures nas rotas
-  // v2). O nome traz o TOKEN delimitado "FII" (etapa 6). bookValue
-  // R$ 10,13 (o VP por cota que o Status Invest exibe); DY 15,79%
-  // (extremo — tratado como atenção na nota, mas o critério conta na
+  // MAGM11: FII de verdade (MAG) — o outro caso REAL da ETAPA 6, e
+  // o caso da ETAPA 6.1. Idem STAY11: cotação sem campo de fundo,
+  // sem setor, fora do indicators e sem carteira (sem fixtures nas
+  // rotas v2). O nome oficial MEDIDO em produção é o da Resolução
+  // CVM 175: "MAG Multiestrategia CLASSE De Investimento Imobiliario
+  // Responsabilidade Limitada" — forma de "Classe", SEM "Fundo" e
+  // SEM o token "FII": a etapa 6 original não o reconhecia, a 6.1
+  // reconhece pela expressão completa "Classe de Investimento
+  // Imobiliário" (casada sem acento/caixa). bookValue R$ 10,13 (o
+  // VP por cota que o Status Invest exibe); DY 15,79% (extremo —
+  // tratado como atenção na nota, mas o critério conta na
   // cobertura); liquidez média baixíssima (R$ 1.186/dia) e, mesmo
   // assim, presente: a nota sai com 3/5.
   MAGM11: {
     symbol: 'MAGM11',
-    longName: 'MAG Ativos Imobiliários Multiestratégia FII',
+    longName: 'MAG Multiestrategia CLASSE De Investimento Imobiliario Responsabilidade Limitada',
     shortName: 'MAGM11',
     regularMarketPrice: 9.85,
     regularMarketChangePercent: 0,
@@ -448,6 +470,77 @@ const MOCK_QUOTES = {
     longName: 'iShares Ibovespa Fundo de Índice',
     regularMarketPrice: 105.3,
     regularMarketChangePercent: 0.4,
+  },
+  // CAGRO11 (fixture): FIAGRO na forma CURTA da CVM 175 — "Classe
+  // Fiagro" no nome oficial (etapa 6.1). Idem AGRO11: sem setor, sem
+  // campo de fundo, fora do indicators e sem carteira (sem fixtures
+  // nas rotas v2). O tipo sai do nome: Fiagro.
+  CAGRO11: {
+    symbol: 'CAGRO11',
+    longName: 'Campo Alto Classe Fiagro Responsabilidade Limitada',
+    shortName: 'CAGRO11',
+    regularMarketPrice: 9.4,
+    regularMarketChangePercent: 0.15,
+    priceToBook: 0.91,
+    defaultKeyStatistics: { dividendYield: 0.128, bookValue: 10.33 },
+    averageDailyVolume3Month: 62000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
+  },
+  // NAGRO11 (fixture): FIAGRO na forma LONGA da CVM 175 com "nas" —
+  // "Classe de Investimento nas Cadeias Produtivas Agroindustriais"
+  // (etapa 6.1). Sem o token "Fiagro" no nome: quem reconhece é a
+  // expressão completa. Tipo: Fiagro.
+  NAGRO11: {
+    symbol: 'NAGRO11',
+    longName: 'Agro Norte Classe de Investimento nas Cadeias Produtivas Agroindustriais',
+    shortName: 'NAGRO11',
+    regularMarketPrice: 10.2,
+    regularMarketChangePercent: 0.05,
+    priceToBook: 0.95,
+    defaultKeyStatistics: { dividendYield: 0.119, bookValue: 10.74 },
+    averageDailyVolume3Month: 48000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.101, 12) },
+  },
+  // SAGRO11 (fixture): FIAGRO na forma LONGA da CVM 175 com "em" —
+  // "Classe de Investimento em Cadeias Produtivas Agroindustriais"
+  // (etapa 6.1). Tipo: Fiagro.
+  SAGRO11: {
+    symbol: 'SAGRO11',
+    longName: 'Agro Sul Classe de Investimento em Cadeias Produtivas Agroindustriais Responsabilidade Limitada',
+    shortName: 'SAGRO11',
+    regularMarketPrice: 8.9,
+    regularMarketChangePercent: -0.11,
+    priceToBook: 0.89,
+    defaultKeyStatistics: { dividendYield: 0.141, bookValue: 10.0 },
+    averageDailyVolume3Month: 35000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.105, 12) },
+  },
+  // FIDC11 (fixture): FIDC na forma da CVM 175 — "Classe de
+  // Investimento em Direitos Creditórios". É OUTRO regime (fora de
+  // escopo): a ETAPA 6.1 NÃO pode classificá-lo como FII/FIAGRO,
+  // embora o nome comece parecido com as formas de fundo. Sem setor,
+  // sem campo de fundo e sem fixtures nas rotas v2: segue não-FII.
+  FIDC11: {
+    symbol: 'FIDC11',
+    longName: 'Recebíveis Exemplo Classe de Investimento em Direitos Creditórios Responsabilidade Limitada',
+    shortName: 'FIDC11',
+    regularMarketPrice: 10.0,
+    regularMarketChangePercent: 0.02,
+    priceToBook: 1.0,
+    defaultKeyStatistics: { dividendYield: 0.13, bookValue: 10.0 },
+    averageDailyVolume3Month: 25000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.108, 12) },
+  },
+  // CIDX11 (fixture): ETF na forma da CVM 175 — "Classe de Índice".
+  // NÃO é expressão regulada de FII/FIAGRO: a ETAPA 6.1 não o
+  // classifica, como já não classificava o "Fundo de Índice" do
+  // BOVA11. Segue não-FII, sem erro.
+  CIDX11: {
+    symbol: 'CIDX11',
+    longName: 'Exemplo Classe de Índice Ibovespa',
+    shortName: 'CIDX11',
+    regularMarketPrice: 98.7,
+    regularMarketChangePercent: 0.31,
   },
   // TROC4: a fonte devolve o símbolo ERRADO de propósito (trava anti-bug).
   TROC4: {
@@ -769,6 +862,9 @@ const MOCK_FII_PORTFOLIO = {
  * - STAY11, MAGM11, RJDA11, AGRO11 e IMOB11 (ETAPA 6): idem — SEM
  *   fixture aqui NEM no portfolio; quem decide é o nome oficial da
  *   cotação (seção [26]);
+ * - CAGRO11, NAGRO11, SAGRO11, FIDC11 e CIDX11 (ETAPA 6.1): idem —
+ *   SEM fixture aqui NEM no portfolio; quem decide é o nome oficial
+ *   na forma "Classe" da CVM 175 (seção [28]);
  * - demais tickers: sem fixture — a rota responde { fiis: [] } e a
  *   análise segue só com a cotação, como antes.
  */
@@ -1247,7 +1343,7 @@ async function getJson(port, route, deviceId) {
     check('RZAG11: volume ZERO não vira liquidez (indicador ausente — nunca 0)', rzInd('liquidity') === undefined, rzInd('liquidity'));
     check('RZAG11: cobertura 2 de 5 e nota SUPRIMIDA', rz.body.score.criteriaCount === 2 && rz.body.score.criteriaTotal === 5 && rz.body.score.score === null, { count: rz.body.score.criteriaCount, total: rz.body.score.criteriaTotal, score: rz.body.score.score });
 
-    console.log('\n[26] STAY11/MAGM11/RJDA11 — ETAPA 6: o nome oficial classifica o fundo que nenhuma sonda alcança');
+    console.log('\n[26] STAY11/MAGM11/RJDA11 — ETAPA 6/6.1: o nome oficial classifica o fundo que nenhuma sonda alcança');
     const syPortBefore = MOCK_PORTFOLIO_CALLS.STAY11 || 0;
     const sy = await getJson(appPort, '/api/analyze?ticker=STAY11', 'teste-stay11');
     const syInd = (key) => sy.body.indicators.find((i) => i.key === key);
@@ -1277,7 +1373,7 @@ async function getJson(port, route, deviceId) {
     const mg = await getJson(appPort, '/api/analyze?ticker=MAGM11', 'teste-magm11');
     const mgInd = (key) => mg.body.indicators.find((i) => i.key === key);
     check('MAGM11: HTTP 200', mg.status === 200, mg.status);
-    check('MAGM11: classificado como FII pela ETAPA 6 (token "FII" no nome oficial)', mg.body.isFii === true, mg.body.isFii);
+    check('MAGM11: classificado como FII pela ETAPA 6.1 (nome CVM 175: "Classe de Investimento Imobiliário", sem "Fundo" e sem token "FII")', mg.body.isFii === true, mg.body.isFii);
     check('MAGM11: nota EXIBIDA (não é "Dados insuficientes")', typeof mg.body.score.score === 'number' && mg.body.score.label !== 'Dados insuficientes', mg.body.score && { score: mg.body.score.score, label: mg.body.score.label });
     check('MAGM11: cobertura 3 de 5 (pvp/dy/liquidity)', mg.body.score.criteriaCount === 3 && mg.body.score.criteriaTotal === 5, { count: mg.body.score.criteriaCount, total: mg.body.score.criteriaTotal });
     check('MAGM11: DY da COTAÇÃO (15,79% — extremo, tratado como atenção)', mgInd('dy') && mgInd('dy').display === '15,79%', mgInd('dy'));
@@ -1309,6 +1405,33 @@ async function getJson(port, route, deviceId) {
     check('IMOB11: nota pelos critérios de AÇÃO (pl/roe presentes)', typeof im.body.score.score === 'number' && imKeys.includes('pl') && imKeys.includes('roe'), { score: im.body.score.score, keys: imKeys });
     const bo = await getJson(appPort, '/api/analyze?ticker=BOVA11', 'teste-bova11');
     check('BOVA11 (ETF): segue NÃO-FII na ETAPA 6 — "Fundo de Índice" não é expressão regulada de FII/FIAGRO', bo.status === 200 && bo.body.isFii === false, { status: bo.status, isFii: bo.body.isFii });
+
+    console.log('\n[28] ETAPA 6.1 — formas "Classe" da CVM 175: FIAGROs novos entram; FIDC e "Classe de Índice" ficam fora');
+    const cg = await getJson(appPort, '/api/analyze?ticker=CAGRO11', 'teste-cagro11');
+    check('CAGRO11: HTTP 200', cg.status === 200, cg.status);
+    check('CAGRO11: a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.CAGRO11 || 0) >= 1, MOCK_INDICATOR_CALLS.CAGRO11);
+    check('CAGRO11: classificado como fundo pela ETAPA 6.1 (nome: "Classe Fiagro")', cg.body.isFii === true, cg.body.isFii);
+    check('CAGRO11: tipo do fundo sai do nome: "Fiagro"', cg.body.fiiPanel && cg.body.fiiPanel.fundType.display === 'Fiagro', cg.body.fiiPanel && cg.body.fiiPanel.fundType);
+    check('CAGRO11: nota EXIBIDA com cobertura 3 de 5 (pvp/dy/liquidity da cotação)', typeof cg.body.score.score === 'number' && cg.body.score.criteriaCount === 3 && cg.body.score.criteriaTotal === 5, cg.body.score && { score: cg.body.score.score, count: cg.body.score.criteriaCount, total: cg.body.score.criteriaTotal });
+    check('CAGRO11: fiiPanel presente e fiiPortfolio = null (sem carteira na fonte)', cg.body.fiiPanel && !cg.body.fiiPanel.locked && cg.body.fiiPortfolio === null, { panel: !!cg.body.fiiPanel, portfolio: cg.body.fiiPortfolio });
+    const ng = await getJson(appPort, '/api/analyze?ticker=NAGRO11', 'teste-nagro11');
+    check('NAGRO11: HTTP 200', ng.status === 200, ng.status);
+    check('NAGRO11: classificado como fundo pela ETAPA 6.1 ("Classe de Investimento nas Cadeias Produtivas Agroindustriais")', ng.body.isFii === true, ng.body.isFii);
+    check('NAGRO11: tipo do fundo sai do nome: "Fiagro"', ng.body.fiiPanel && ng.body.fiiPanel.fundType.display === 'Fiagro', ng.body.fiiPanel && ng.body.fiiPanel.fundType);
+    check('NAGRO11: nota EXIBIDA com cobertura 3 de 5', typeof ng.body.score.score === 'number' && ng.body.score.criteriaCount === 3 && ng.body.score.criteriaTotal === 5, ng.body.score && { score: ng.body.score.score, count: ng.body.score.criteriaCount, total: ng.body.score.criteriaTotal });
+    const sg = await getJson(appPort, '/api/analyze?ticker=SAGRO11', 'teste-sagro11');
+    check('SAGRO11: HTTP 200', sg.status === 200, sg.status);
+    check('SAGRO11: classificado como fundo pela ETAPA 6.1 ("Classe de Investimento em Cadeias Produtivas Agroindustriais")', sg.body.isFii === true, sg.body.isFii);
+    check('SAGRO11: tipo do fundo sai do nome: "Fiagro"', sg.body.fiiPanel && sg.body.fiiPanel.fundType.display === 'Fiagro', sg.body.fiiPanel && sg.body.fiiPanel.fundType);
+    check('SAGRO11: nota EXIBIDA com cobertura 3 de 5', typeof sg.body.score.score === 'number' && sg.body.score.criteriaCount === 3 && sg.body.score.criteriaTotal === 5, sg.body.score && { score: sg.body.score.score, count: sg.body.score.criteriaCount, total: sg.body.score.criteriaTotal });
+    const fd = await getJson(appPort, '/api/analyze?ticker=FIDC11', 'teste-fidc11');
+    check('FIDC11 (FIDC): HTTP 200', fd.status === 200, fd.status);
+    check('FIDC11: segue NÃO-FII na ETAPA 6.1 — "Classe de Investimento em Direitos Creditórios" é FIDC, fora de escopo', fd.body.isFii === false, fd.body.isFii);
+    check('FIDC11: sem painel de fundo (fiiPanel = null)', fd.body.fiiPanel === null, fd.body.fiiPanel);
+    const cx = await getJson(appPort, '/api/analyze?ticker=CIDX11', 'teste-cidx11');
+    check('CIDX11 (ETF): HTTP 200', cx.status === 200, cx.status);
+    check('CIDX11: segue NÃO-FII na ETAPA 6.1 — "Classe de Índice" não é expressão regulada de FII/FIAGRO', cx.body.isFii === false, cx.body.isFii);
+    check('CIDX11: sem painel de fundo (fiiPanel = null)', cx.body.fiiPanel === null, cx.body.fiiPanel);
   } finally {
     child.kill();
   }
