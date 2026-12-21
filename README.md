@@ -574,3 +574,6 @@ atenção:
   sem esse campo, exibimos apenas a fonte, sem inventar data.
 - Histórico de análises do plano pago: a lista de recentes hoje é local
   (aparelho); a versão sincronizada entra junto com contas de usuário.
+
+<!-- trigger: deploy automático habilitado -->
+
