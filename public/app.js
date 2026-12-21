@@ -75,6 +75,30 @@ const HELP = {
     how: 'Classificação divulgada pelo fundo na fonte de dados.',
     read: 'Fundos de tijolo dependem de aluguéis e vacância; fundos de papel dependem da qualidade dos créditos e da inadimplência.',
   },
+  navPerShare: {
+    title: 'Valor patrimonial por cota (FII)',
+    what: 'Quanto vale, no papel, a fatia do patrimônio do fundo que cabe em uma cota.',
+    how: 'Patrimônio líquido do fundo dividido pelo número de cotas.',
+    read: 'Comparar com o preço mostra o P/VP: preço abaixo do valor patrimonial é desconto; acima, é prêmio.',
+  },
+  equity: {
+    title: 'Patrimônio líquido (FII)',
+    what: 'O tamanho do fundo: quanto ele tem de patrimônio (ativos menos obrigações).',
+    how: 'Soma dos ativos do fundo menos as dívidas e obrigações, divulgada pela fonte.',
+    read: 'Fundos maiores tendem a ser mais diversificados e negociados, mas tamanho sozinho não é qualidade.',
+  },
+  totalInvestors: {
+    title: 'Cotistas (FII)',
+    what: 'Quantas pessoas e instituições investem no fundo.',
+    how: 'Número de cotistas divulgado pelo fundo na fonte de dados.',
+    read: 'Muitos cotistas costumam acompanhar boa liquidez; poucos cotistas concentram o fundo.',
+  },
+  consistency: {
+    title: 'Consistência dos rendimentos (FII)',
+    what: 'Em quantos dos últimos 12 meses o fundo realmente pagou rendimentos.',
+    how: 'Contagem dos pagamentos feitos nos últimos 12 meses, segundo a fonte.',
+    read: 'Pagamento todo mês é o comportamento esperado de um FII de renda. Meses sem pagamento merecem investigação.',
+  },
   portfolio: {
     title: 'Carteira detalhada (FII)',
     what: 'A lista oficial do que o fundo realmente tem: os imóveis, os CRIs (empréstimos ligados a imóveis), as cotas de outros fundos e demais ativos.',
@@ -97,6 +121,10 @@ const EXAMPLES = {
   liquidity: 'Liquidez de R$ 1 milhão por dia = em média, R$ 1 milhão em cotas/ações mudam de dono todo dia na bolsa.',
   assetsCount: 'Um fundo com 10 imóveis dilui o problema de 1 imóvel vazio entre os outros 9; num fundo com 2 imóveis, o mesmo problema pesa metade da carteira.',
   fundType: 'FII de tijolo ganha com aluguéis de imóveis físicos; FII de papel ganha com juros de empréstimos ligados a imóveis (CRIs).',
+  navPerShare: 'Se o valor patrimonial é R$ 6,88 por cota e a cota custa R$ 6,54, você está pagando menos do que a fatia de patrimônio que ela representa.',
+  equity: 'Um fundo com R$ 350 milhões de patrimônio é um fundo de porte médio: grande o bastante para diversificar, sem ser gigante.',
+  totalInvestors: 'Um fundo com 150 mil cotistas tem muita gente comprando e vendendo — isso costuma facilitar a sua entrada e saída.',
+  consistency: 'Um fundo que pagou nos 12 meses do ano manteve o comportamento de renda mensal que o cotista espera dele.',
   portfolio: 'Se um imóvel responde por 30% da receita do fundo e fica vazio, até 30% do aluguel some de uma vez. Num fundo em que o maior imóvel responde por 3%, o mesmo problema quase não aparece no rendimento.',
 };
 
@@ -528,6 +556,10 @@ function renderResult(d) {
       ['Ativos na carteira', p.assetsCount, 'assetsCount'],
       ['P/VP', p.pvp, 'pvp'],
       ['Dividend Yield', p.dy, 'dy'],
+      ['Valor patrimonial por cota', p.navPerShare, 'navPerShare'],
+      ['Patrimônio líquido', p.equity, 'equity'],
+      ['Cotistas', p.totalInvestors, 'totalInvestors'],
+      ['Consistência dos rendimentos', p.consistency, 'consistency'],
       ['Alavancagem', p.leverage, 'leverage'],
       ['Liquidez (vol. médio/dia)', p.liquidity, 'liquidity'],
     ];
@@ -658,8 +690,10 @@ const CMP_LABELS = {
   debt: 'Dívida / PL', vacancy: 'Vacância', defaultRate: 'Inadimplência',
   leverage: 'Alavancagem', liquidity: 'Liquidez (vol. médio/dia)',
   assetsCount: 'Ativos na carteira', fundType: 'Tipo de fundo',
+  navPerShare: 'Valor patrimonial por cota', equity: 'Patrimônio líquido',
+  totalInvestors: 'Cotistas', consistency: 'Consistência dos rendimentos',
 };
-const CMP_ORDER = ['pl', 'roe', 'dy', 'pvp', 'margin', 'debt', 'vacancy', 'defaultRate', 'leverage', 'liquidity', 'assetsCount', 'fundType'];
+const CMP_ORDER = ['pl', 'roe', 'dy', 'pvp', 'margin', 'debt', 'vacancy', 'defaultRate', 'leverage', 'liquidity', 'assetsCount', 'fundType', 'navPerShare', 'equity', 'totalInvestors', 'consistency'];
 
 $('compareForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
