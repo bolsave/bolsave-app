@@ -113,7 +113,7 @@ async function fetchBrapiQuote(ticker) {
   const url =
     `${BRAPI_BASE_URL}/quote/${encodeURIComponent(ticker)}` +
     `?fundamental=true&dividends=true` +
-    `&modules=summaryProfile,defaultKeyStatistics,financialData,assetProfile,balanceSheetHistory`;
+    `&modules=summaryProfile,defaultKeyStatistics,financialData,balanceSheetHistory`;
 
   let res;
   try {
