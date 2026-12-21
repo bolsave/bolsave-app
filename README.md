@@ -129,7 +129,8 @@ dependências npm — é só `node server.js`.
   `symbol_mismatch` e nada é exibido. Sem chave configurada, responde
   `server_not_configured` com aviso claro. **Nunca** exibimos dados de
   outro ativo no lugar do pedido.
-- **Classificação de FII em quatro etapas (correções de 2026-12-21):** a
+- **Classificação de FII em quatro etapas + fallback de liquidez
+  (etapa 5) (correções de 2026-12-21):** a
   cotação classifica na etapa 1 (algum campo próprio de fundo:
   tipo/vacância/inadimplência/nº de ativos). Há FIIs cuja cotação não
   traz NENHUM desses campos — caso real: **CPTS11** (fundo de fundos),
@@ -175,8 +176,30 @@ dependências npm — é só `node server.js`.
   a cobertura da nota decide honestamente se ela aparece (o BTCI11,
   com P/VP, DY e liquidez, exibe nota; um fundo sem dado suficiente
   segue com "dados insuficientes", mas agora classificado como
-  fundo, com painel e carteira). Junto, o cache tem namespace
-  versionado (`bolsave-analysis:v4`): ao subir uma correção de
+  fundo, com painel e carteira). Na **etapa 5** (fallback de
+  liquidez, medido nos payloads reais de produção), os 53 fundos
+  classificados pelas etapas 3–4 exibiam P/VP, DY, consistência e
+  nº de ativos, mas a nota seguia suprimida com cobertura 2/5: a
+  cotação real deles **não traz nenhum** dos campos do caminho
+  primário de liquidez (`averageDailyVolume10Day/3Month` ou campo
+  de liquidez em reais), embora negocie todo dia. A cotação da
+  brapi não traz campo de volume financeiro em reais — o único
+  volume é `regularMarketVolume`, em **cotas negociadas no dia**.
+  O `normalize()` agora deriva a liquidez **só como último
+  recurso** (quando o caminho primário resulta null): um campo de
+  volume financeiro em reais (`financialVolume`,
+  `regularMarketFinancialVolume`, `volumeFinanceiro`), se a fonte
+  um dia o entregar, tem prioridade; sem ele, vale o volume
+  financeiro do dia = cotas negociadas × preço atual. Com isso,
+  BTCI11, VGIA11, RURA11 e os demais fundos do grupo passam a 3/5
+  de cobertura (P/VP, DY e liquidez) e a nota é exibida, com o
+  teto proporcional à cobertura. Volume **ausente ou zero não vira
+  liquidez** (ausência nunca vira número): o indicador segue null
+  e a nota continua suprimida nesses casos. E o caminho primário
+  não muda: quem já tinha liquidez por ele (ações e FIIs das
+  etapas 1–2) produz exatamente os mesmos valores e notas de
+  antes. Junto, o cache tem namespace
+  versionado (`bolsave-analysis:v5`): ao subir uma correção de
   formato/classificação, incremente a versão para os payloads
   antigos serem abandonados na hora, sem esperar o TTL.
 - **Preço sempre com centavos:** o `priceDisplay` usa formato de
@@ -504,7 +527,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 203 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 259 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -537,7 +560,13 @@ Com o servidor rodando localmente:
 > VGIA11 cobre o mesmo caminho para os FIAGROs; e os contadores de
 > chamadas às rotas no mock provam que o ETF BOVA11 é sondado nas
 > duas rotas e segue inalterado, enquanto PETR4 e VALE3 nunca são
-> sondados em rota nenhuma) e o **preço com centavos**
+> sondados em rota nenhuma), o **fallback de liquidez da etapa 5**
+> (o KNCA11, cuja cotação não traz nenhum campo de liquidez mas
+> traz o volume do dia em cotas, sai com a liquidez derivada —
+> cotas × preço —, o critério pontuado e a nota exibida com
+> cobertura 3/5; o SNAG11, sem volume nenhum, e o RZAG11, com
+> volume zero, seguem sem liquidez e com a nota suprimida em 2/5 —
+> ausência nunca vira número) e o **preço com centavos**
 > (`priceDisplay` com 2 casas decimais). Passou integralmente em
 > 2026-12-21.
 

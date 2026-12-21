@@ -80,7 +80,7 @@ const ADS_SLOTS = {
  * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
  * sem esperar o TTL de 20 minutos expirar.
  */
-const ANALYSIS_CACHE_NS = 'bolsave-analysis:v4';
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v5';
 
 const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
 
@@ -226,6 +226,46 @@ function normalize(ticker, r) {
     }
   }
 
+  // Liquidez (volume financeiro diário, em R$). CAMINHO PRIMÁRIO,
+  // inalterado: os campos de volume médio da cotação
+  // (averageDailyVolume10Day/3Month, no topo do resultado) ou um
+  // campo de liquidez em reais onde a fonte o aninhe. Quem já tem
+  // liquidez por aqui produz EXATAMENTE o mesmo valor de antes —
+  // o fallback abaixo só roda quando este caminho resulta null.
+  let liquidity = pickNum(
+    r.averageDailyVolume10Day,
+    r.averageDailyVolume3Month,
+    deepFind(r, ['liquidity', 'averageDailyLiquidity'])
+  );
+  if (!isNum(liquidity)) {
+    // ETAPA 5 — fallback de liquidez (correção de 2026-12-21, medida
+    // nos payloads reais de produção): os 53 fundos classificados
+    // pelas etapas 3–4 (BTCI11, VGIA11, RURA11 e demais FIAGROs e
+    // fundos de papel) NÃO trazem NENHUM dos campos do caminho
+    // primário na cotação — a nota deles ficava suprimida com
+    // cobertura 2/5 (só P/VP + DY), embora negociem todo dia. A
+    // cotação da brapi NÃO traz campo de volume financeiro em
+    // reais: o único volume é `regularMarketVolume`, em COTAS
+    // negociadas no dia (a fonte espelha os campos de cotação do
+    // Yahoo Finance). Se algum dia a fonte passar a entregar o
+    // volume financeiro em reais, ele tem PRIORIDADE sobre o
+    // cálculo (financialVolume / regularMarketFinancialVolume /
+    // volumeFinanceiro, onde estiverem aninhados); sem ele, o
+    // último recurso é derivar o volume financeiro do dia: cotas
+    // negociadas × preço atual. Volume ausente ou ZERO não vira
+    // liquidez (ausência nunca vira número): o indicador segue
+    // null e a cobertura decide a nota honestamente.
+    const financialVolume = deepFind(r, ['financialVolume', 'regularMarketFinancialVolume', 'volumeFinanceiro']);
+    if (isNum(financialVolume) && financialVolume > 0) {
+      liquidity = financialVolume;
+    } else {
+      const tradedUnits = pickNum(r.regularMarketVolume);
+      if (isNum(tradedUnits) && tradedUnits > 0 && isNum(price) && price > 0) {
+        liquidity = tradedUnits * price;
+      }
+    }
+  }
+
   const indicators = {
     pl: pickNum(r.priceEarnings, ks.forwardPE, ks.trailingPE),
     roe: toPct(pickNum(fin.returnOnEquity)),
@@ -237,7 +277,7 @@ function normalize(ticker, r) {
     vacancy: toPct(deepFind(r, ['vacancyRate', 'vacancy', 'vacancia'])),
     defaultRate: toPct(deepFind(r, ['defaultRate', 'inadimplencia', 'delinquencyRate'])),
     leverage: toPct(deepFind(r, ['leverage', 'alavancagem', 'debtRatio'])),
-    liquidity: pickNum(r.averageDailyVolume10Day, r.averageDailyVolume3Month, deepFind(r, ['liquidity', 'averageDailyLiquidity'])),
+    liquidity,
     fundType: deepFindStr(r, ['fundType', 'fundCategory', 'segment']),
     assetsCount: pickNum(deepFind(r, ['assetsCount', 'numberOfAssets', 'propertiesCount'])),
     // Preenchidos depois, na mesclagem com a rota v2 de indicadores de
