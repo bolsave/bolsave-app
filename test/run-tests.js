@@ -18,6 +18,14 @@
  *   distinto responde paywall;
  * - comparador recusado para não-assinante (402, feature 'compare') e
  *   sem consumir análises gratuitas;
+ * - ACESSO DO PROPRIETÁRIO (seção [29]): com OWNER_UNLOCK_CODE definida
+ *   no servidor, o cabeçalho X-Owner-Code com o código certo trata o
+ *   visitante como assinante (2ª análise distinta COMPLETA, contador
+ *   gratuito intacto, comparador liberado, /api/usage e
+ *   /api/subscription/status em 'pro', código nunca aparece nas
+ *   respostas); código errado = gratuito normal; SEM a variável, o
+ *   cabeçalho é ignorado. Unidade de isOwnerCode em lib/subscription.js
+ *   e presença do item discreto no front (HTML/JS) também verificadas;
  * - limite diário por ativo distinto (402 ao estourar; repetir não consome);
  * - cache de 20 min (2ª resposta vem do cache, com o recorte do plano
  *   aplicado por requisição);
@@ -939,8 +947,16 @@ function startMockBrapi() {
 
 function startApp(env) {
   return new Promise((resolve, reject) => {
+    // Valor undefined numa chave = REMOVER a variável do ambiente do
+    // filho (garante, por exemplo, uma instância SEM OWNER_UNLOCK_CODE
+    // mesmo se o ambiente de quem roda a suíte tiver a variável).
+    const childEnv = { ...process.env };
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete childEnv[k];
+      else childEnv[k] = v;
+    }
     const child = spawn('node', [path.join(ROOT, 'server.js')], {
-      env: { ...process.env, ...env },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -986,10 +1002,10 @@ function check(name, cond, extra) {
   }
 }
 
-async function getJson(port, route, deviceId) {
-  const res = await fetch(`http://127.0.0.1:${port}${route}`, {
-    headers: deviceId ? { 'X-Device-Id': deviceId } : {},
-  });
+async function getJson(port, route, deviceId, extraHeaders) {
+  const headers = { ...(extraHeaders || {}) };
+  if (deviceId) headers['X-Device-Id'] = deviceId;
+  const res = await fetch(`http://127.0.0.1:${port}${route}`, { headers });
   const body = await res.json().catch(() => null);
   return { status: res.status, body };
 }
@@ -1579,6 +1595,110 @@ async function getJson(port, route, deviceId) {
   check('CSS tem os estilos da carteira (.portfolio)', css.includes('.portfolio'));
   } finally {
     detApp.child.kill();
+  }
+
+  console.log('\n[29] Acesso do proprietário (OWNER_UNLOCK_CODE + X-Owner-Code)');
+  // Unidade: isOwnerCode/ownerUnlockEnabled leem a variável a cada
+  // chamada, então dá para exercitar direto neste processo.
+  const subscription = require(path.join(ROOT, 'lib', 'subscription'));
+  const OWNER_TEST_CODE = 'CODIGO-DONO-TESTE-123';
+  const savedOwnerEnv = process.env.OWNER_UNLOCK_CODE;
+  try {
+    process.env.OWNER_UNLOCK_CODE = OWNER_TEST_CODE;
+    check('unidade: recurso ligado com a variável definida', subscription.ownerUnlockEnabled() === true);
+    check('unidade: código certo confere', subscription.isOwnerCode(OWNER_TEST_CODE) === true);
+    check('unidade: código errado não confere', subscription.isOwnerCode('codigo-errado') === false);
+    check('unidade: código vazio/ausente não confere', subscription.isOwnerCode('') === false && subscription.isOwnerCode(undefined) === false && subscription.isOwnerCode(null) === false);
+    delete process.env.OWNER_UNLOCK_CODE;
+    check('unidade: sem a variável, recurso desligado', subscription.ownerUnlockEnabled() === false);
+    check('unidade: sem a variável, qualquer código é ignorado', subscription.isOwnerCode(OWNER_TEST_CODE) === false);
+  } finally {
+    if (savedOwnerEnv === undefined) delete process.env.OWNER_UNLOCK_CODE;
+    else process.env.OWNER_UNLOCK_CODE = savedOwnerEnv;
+  }
+
+  const ownerPort = 3477;
+  const ownerApp = await startApp({
+    PORT: String(ownerPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    FREE_DAILY_LIMIT: '5',
+    OWNER_UNLOCK_CODE: OWNER_TEST_CODE,
+  });
+  try {
+    await waitReady(ownerPort);
+    const OWN = { 'X-Owner-Code': OWNER_TEST_CODE };
+    const WRONG = { 'X-Owner-Code': 'codigo-errado' };
+    const D = 'aparelho-do-dono';
+
+    // (a) Código certo: Premium de verdade, sem tocar na cota gratuita.
+    const o1 = await getJson(ownerPort, '/api/analyze?ticker=PETR4', D, OWN);
+    check('(a) dono, 1ª análise: 200 e plan = pro', o1.status === 200 && o1.body.plan === 'pro', { status: o1.status, plan: o1.body.plan });
+    check('(a) dono, 1ª análise: locked = null e tasting = false', o1.body.locked === null && o1.body.tasting === false, { locked: o1.body.locked, tasting: o1.body.tasting });
+    const o2 = await getJson(ownerPort, '/api/analyze?ticker=VALE3', D, OWN);
+    check('(a) dono, 2ª análise distinta: 200 e plan = pro', o2.status === 200 && o2.body.plan === 'pro', { status: o2.status, plan: o2.body.plan });
+    check('(a) dono, 2ª análise COMPLETA (whatMoves e criteria enviados)', o2.body.score.whatMoves !== null && Array.isArray(o2.body.score.criteria) && o2.body.score.criteria.length > 0);
+    check('(a) dono: usage da análise é o do plano pro (sem contadores)', o2.body.usage.plan === 'pro' && o2.body.usage.used === null && o2.body.usage.remaining === null, o2.body.usage);
+    const uDono = await getJson(ownerPort, '/api/usage', D, OWN);
+    check('(a) /api/usage com o código: plan = pro', uDono.body.plan === 'pro', uDono.body);
+    const uSem = await getJson(ownerPort, '/api/usage', D);
+    check('(a) contador gratuito do aparelho NÃO foi consumido (used = 0, sem degustação)', uSem.body.plan === 'free' && uSem.body.used === 0 && uSem.body.tastingUsed === false, uSem.body);
+    const stDono = await getJson(ownerPort, '/api/subscription/status', D, OWN);
+    check('(a) /api/subscription/status com o código: plan = pro', stDono.body.plan === 'pro', stDono.body);
+    check('(a) o código NUNCA aparece nas respostas', !JSON.stringify(o2.body).includes(OWNER_TEST_CODE) && !JSON.stringify(uDono.body).includes(OWNER_TEST_CODE) && !JSON.stringify(stDono.body).includes(OWNER_TEST_CODE));
+
+    // (d) Comparador liberado para o dono, sem consumir a cota.
+    const cmpDono = await getJson(ownerPort, '/api/compare?a=PETR4&b=VALE3', D, OWN);
+    check('(d) comparador com o código do dono: 200 com os 2 ativos', cmpDono.status === 200 && Array.isArray(cmpDono.body.assets) && cmpDono.body.assets.length === 2, { status: cmpDono.status });
+    const uAposCmp = await getJson(ownerPort, '/api/usage', D);
+    check('(d) comparador do dono NÃO consumiu a cota gratuita', uAposCmp.body.used === 0, uAposCmp.body);
+
+    // (b) Código errado: gratuito normal, sem pista do recurso.
+    const E = 'aparelho-codigo-errado';
+    const w1 = await getJson(ownerPort, '/api/analyze?ticker=PETR4', E, WRONG);
+    check('(b) código errado, 1ª análise: gratuito (degustação completa)', w1.status === 200 && w1.body.plan === 'free' && w1.body.tasting === true, { status: w1.status, plan: w1.body.plan, tasting: w1.body.tasting });
+    const w2 = await getJson(ownerPort, '/api/analyze?ticker=VALE3', E, WRONG);
+    check('(b) código errado, 2ª análise: PARCIAL (whatMoves null, detailsLocked)', w2.status === 200 && w2.body.plan === 'free' && w2.body.score.whatMoves === null && w2.body.score.detailsLocked === true, { status: w2.status, plan: w2.body.plan });
+    const uErr = await getJson(ownerPort, '/api/usage', E, WRONG);
+    check('(b) /api/usage com código errado: plan = free', uErr.body.plan === 'free', uErr.body);
+    const cmpErr = await getJson(ownerPort, '/api/compare?a=PETR4&b=VALE3', E, WRONG);
+    check('(b) comparador com código errado: 402 paywall', cmpErr.status === 402 && cmpErr.body.error.type === 'paywall', cmpErr.status);
+
+    // Front: o item discreto e o envio do cabeçalho existem.
+    const htmlRes = await fetch(`http://127.0.0.1:${ownerPort}/app`);
+    const htmlOwner = await htmlRes.text();
+    check('front: item "Acesso do proprietário" no HTML', htmlOwner.includes('Acesso do proprietário'));
+    const jsRes = await fetch(`http://127.0.0.1:${ownerPort}/app.js`);
+    const jsOwner = await jsRes.text();
+    check('front: app.js envia o cabeçalho X-Owner-Code', jsOwner.includes('X-Owner-Code'));
+    check('front: app.js guarda o código na chave própria do aparelho', jsOwner.includes('bolsave.ownerCode'));
+  } finally {
+    ownerApp.child.kill();
+  }
+
+  console.log('\n[29b] Acesso do proprietário DESLIGADO (sem OWNER_UNLOCK_CODE)');
+  const offPort = 3479;
+  const offApp = await startApp({
+    PORT: String(offPort),
+    BRAPI_TOKEN: 'chave-de-teste',
+    BRAPI_BASE_URL: mockBase,
+    FREE_DAILY_LIMIT: '5',
+    OWNER_UNLOCK_CODE: undefined,
+  });
+  try {
+    await waitReady(offPort);
+    const OWN = { 'X-Owner-Code': OWNER_TEST_CODE };
+    const S = 'aparelho-sem-variavel';
+    const s1 = await getJson(offPort, '/api/analyze?ticker=PETR4', S, OWN);
+    check('(c) sem a variável, 1ª análise com cabeçalho: gratuito (degustação)', s1.status === 200 && s1.body.plan === 'free' && s1.body.tasting === true, { status: s1.status, plan: s1.body.plan });
+    const s2 = await getJson(offPort, '/api/analyze?ticker=VALE3', S, OWN);
+    check('(c) sem a variável, 2ª análise com cabeçalho: PARCIAL', s2.status === 200 && s2.body.plan === 'free' && s2.body.score.whatMoves === null, { status: s2.status, plan: s2.body.plan });
+    const uOff = await getJson(offPort, '/api/usage', S, OWN);
+    check('(c) sem a variável, /api/usage com cabeçalho: plan = free', uOff.body.plan === 'free', uOff.body);
+    const cmpOff = await getJson(offPort, '/api/compare?a=PETR4&b=VALE3', S, OWN);
+    check('(c) sem a variável, comparador com cabeçalho: 402 paywall', cmpOff.status === 402 && cmpOff.body.error.type === 'paywall', cmpOff.status);
+  } finally {
+    offApp.child.kill();
   }
 
   mock.close();
