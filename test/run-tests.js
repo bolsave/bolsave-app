@@ -40,20 +40,28 @@
  *   AUSENTE (null) no parcial do gratuito, fundo sem detalhe não quebra
  *   a análise, símbolo divergente nas rotas novas é ignorado e a lista
  *   de imóveis cai para a da carteira quando /properties diverge.
- * - CLASSIFICAÇÃO DE FII EM TRÊS ETAPAS (correções de 2026-12-21): a
- *   cotação classifica na etapa 1; o setor "Fundos Imobiliários" e/ou a
- *   confirmação da rota /v2/fii/indicators classificam na etapa 2, que
- *   também preenche os indicadores do fundo que a cotação não trouxe.
- *   Caso CPTS11 (cotação sem NENHUM campo de fundo): sai FII, com nota
- *   pelos critérios de FII, fiiPanel e fiiPortfolio. A cotação continua
- *   a fonte primária (HGLG11 não muda: a rota v2 só preenche lacunas).
- *   ETAPA 3 (varredura completa de 2026-12-21): fundos cuja cotação
- *   não traz nem o setor (caso BTCI11) são sondados na rota v2 pelo
- *   perfil do ticker (sufixo 11); se a rota devolver o fundo, ele é
- *   FII, com a mesma mesclagem da etapa 2. ETF (BOVA11) é sondado,
- *   recebe { fiis: [] } e segue como antes; ações comuns (PETR4,
- *   VALE3) NUNCA são sondadas — contador de chamadas da rota no mock
- *   prova os três comportamentos.
+ * - CLASSIFICAÇÃO DE FII EM QUATRO ETAPAS (correções de 2026-12-21):
+ *   a cotação classifica na etapa 1; o setor "Fundos Imobiliários"
+ *   e/ou a confirmação da rota /v2/fii/indicators classificam na
+ *   etapa 2, que também preenche os indicadores do fundo que a
+ *   cotação não trouxe. Caso CPTS11 (cotação sem NENHUM campo de
+ *   fundo): sai FII, com nota pelos critérios de FII, fiiPanel e
+ *   fiiPortfolio. A cotação continua a fonte primária (HGLG11 não
+ *   muda: a rota v2 só preenche lacunas). ETAPA 3 (varredura
+ *   completa de 2026-12-21): fundos cuja cotação não traz nem o
+ *   setor são sondados na rota de indicators pelo perfil do ticker
+ *   (sufixo 11); se a rota devolver o fundo, ele é FII, com a mesma
+ *   mesclagem da etapa 2. ETAPA 4 (reteste em produção: 80 fundos
+ *   escapando das etapas 1–3, a maioria FIAGROs): a rota de
+ *   indicators NÃO cobre esses fundos, mas a CARTEIRA cobre — a
+ *   sonda passa a ser o informe da CVM (/v2/fii/portfolio): se ele
+ *   existir com itens, o ativo é fundo, e a carteira da sonda é
+ *   REAPROVEITADA no payload (contador da rota prova: 1 chamada).
+ *   Casos BTCI11 (FII comum fora do indicators) e VGIA11 (FIAGRO).
+ *   ETF (BOVA11) é sondado nas duas rotas, recebe { fiis: [] } e
+ *   segue como antes; ações comuns (PETR4, VALE3) NUNCA são
+ *   sondadas em rota nenhuma — contadores de chamadas do mock
+ *   provam os comportamentos.
  * - PREÇO COM CENTAVOS: priceDisplay usa formato de preço próprio
  *   (2 casas decimais — R$ 6,54, R$ 38,50); o fmtMoney arredondado
  *   segue só nos valores grandes (patrimônio, liquidez, carteira).
@@ -220,11 +228,13 @@ const MOCK_QUOTES = {
     dividendsData: { cashDividends: recentMonthlyDividends(0.04, 12) },
   },
   // BTCI11: FII de papel (BTG Pactual Crédito Imobiliário) — o caso
-  // REAL da ETAPA 3 (varredura completa de 2026-12-21: 83 fundos
-  // FII/FIAGRO na mesma situação). A cotação não traz NENHUM campo
-  // próprio de fundo e nem sequer o SETOR (sem summaryProfile): só
-  // DY e P/VP diretos. Sem a etapa 3, ele era tratado como ação
-  // (cobertura 2/6, nota suprimida, sem painel nem carteira).
+  // REAL da ETAPA 4 (reteste em produção de 2026-12-21). A cotação
+  // não traz NENHUM campo próprio de fundo e nem sequer o SETOR (sem
+  // summaryProfile): só DY e P/VP diretos. E, medido em produção, a
+  // rota /v2/fii/indicators NÃO o devolve (a etapa 3 não basta) —
+  // quem o confirma como fundo é a CARTEIRA do informe da CVM
+  // (etapa 4). Sem as sondas, ele era tratado como ação (cobertura
+  // 2/6, nota suprimida, sem painel nem carteira).
   BTCI11: {
     symbol: 'BTCI11',
     longName: 'BTG Pactual Crédito Imobiliário FII',
@@ -234,6 +244,22 @@ const MOCK_QUOTES = {
     defaultKeyStatistics: { dividendYield: 0.115 },
     averageDailyVolume3Month: 4200000,
     dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
+  },
+  // VGIA11: FIAGRO de papel (Valora CRI Agro) — o caso REAL do bloco
+  // grande da ETAPA 4 (34 FIAGROs escapando no reteste em produção).
+  // Cotação sem summaryProfile (sem setor), sem NENHUM campo de
+  // fundo e FORA da rota /v2/fii/indicators (sem fixture lá: a rota
+  // responde { fiis: [] }). Só a carteira do informe da CVM o
+  // confirma como fundo: 28 itens, quase tudo em CRAs.
+  VGIA11: {
+    symbol: 'VGIA11',
+    longName: 'Valora CRI Agro FIAGRO',
+    regularMarketPrice: 9.35,
+    regularMarketChangePercent: 0.53,
+    priceToBook: 0.98,
+    defaultKeyStatistics: { dividendYield: 0.135 },
+    averageDailyVolume3Month: 1500000,
+    dividendsData: { cashDividends: recentMonthlyDividends(0.09, 12) },
   },
   // BOVA11: ETF (fora de escopo por decisão de produto). Termina em
   // 11, então a etapa 3 SONDA a rota v2 — que responde { fiis: [] } —
@@ -305,6 +331,12 @@ const MOCK_FII_PROPERTIES = {
   // BTCI11 (papel): nenhum imóvel — vacância consolidada null.
   BTCI11: {
     symbol: 'BTCI11', cnpj: '00000000001400', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
+  // VGIA11 (FIAGRO de papel): nenhum imóvel — vacância consolidada null.
+  VGIA11: {
+    symbol: 'VGIA11', cnpj: '00000000001700', referenceDate: '2026-09-30', version: 1,
     summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
     properties: [],
   },
@@ -430,6 +462,30 @@ const MOCK_FII_PORTFOLIO = {
     lands: [],
     rights: [],
   },
+  // VGIA11 (FIAGRO de papel, espelhando o caso real): 28 itens no
+  // informe — 26 CRAs + 2 LCAs; nenhum imóvel. É ESTA carteira que a
+  // etapa 4 usa para confirmar o fundo (o indicators não o conhece).
+  VGIA11: {
+    symbol: 'VGIA11', cnpj: '00000000001700', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 28, declaredValue: 320000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 28, declaredValue: 320000000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'cra', count: 26, value: 300000000 },
+      { assetClass: 'lca', count: 2, value: 20000000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cra', name: 'SECURITIZADORA AGRO - CRA - 001', issuer: 'SECURITIZADORA AGRO', issuerCnpj: '00000000001800', identifier: 'fa-cra1', quantity: 900, value: 180000000, issue: '1', series: '1', ticker: null, maturityDate: '2030-05-10', confidential: false },
+      { assetClass: 'cra', name: 'SECURITIZADORA CAMPO - CRA - 002', issuer: 'SECURITIZADORA CAMPO', issuerCnpj: '00000000001900', identifier: 'fa-cra2', quantity: 600, value: 120000000, issue: '2', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
 };
 
 /* ----- fixtures da rota v2 /fii/indicators (schema real da brapi) ----- */
@@ -440,25 +496,15 @@ const MOCK_FII_PORTFOLIO = {
  * - HGLG11: valores de propósito DIFERENTES dos da cotação (P/VP 0,50,
  *   DY 50%) — a cotação é a fonte primária e TEM de vencer; a rota só
  *   preenche o que falta (valor patrimonial, patrimônio, cotistas);
- * - BTCI11: indicadores completos (é deles que a ETAPA 3 se alimenta:
- *   valor patrimonial por cota, patrimônio, cotistas, tipo papel e a
- *   alavancagem derivada). O P/VP da rota (0,96) é de propósito
- *   DIFERENTE do da cotação (0,92): a cotação é a fonte primária e
- *   vence; idem o DY (cotação 11,50% × rota 11,80%);
+ * - BTCI11 e VGIA11: SEM fixture DE PROPÓSITO — medido em produção,
+ *   a rota de indicators NÃO devolve esses fundos (a rota responde
+ *   { fiis: [] }); quem os classifica é a ETAPA 4, pela carteira do
+ *   informe da CVM. Manter a ausência aqui é o que torna as seções
+ *   [21] e [23] fiéis ao caso real;
  * - demais tickers: sem fixture — a rota responde { fiis: [] } e a
  *   análise segue só com a cotação, como antes.
  */
 const MOCK_FII_INDICATORS = {
-  BTCI11: {
-    symbol: 'BTCI11', asOfDate: '2026-11-30', price: 10.42,
-    navPerShare: 10.85, priceToNav: 0.96, dividendYield12m: 0.118,
-    dividendYield1m: 0.0096, monthlyReturn: 0.008,
-    totalInvestors: 98412, sharesOutstanding: 95123456,
-    equity: 1030000000, totalAssets: 1090000000,
-    segmentType: 'papel', segmentoAtuacao: 'Recebíveis Imobiliários',
-    tipoGestao: 'Ativa', mandate: 'Renda',
-    name: 'BTG Pactual Crédito Imobiliário FII',
-  },
   CPTS11: {
     symbol: 'CPTS11', asOfDate: '2026-11-30', price: 6.54,
     navPerShare: 6.88, priceToNav: 0.95, dividendYield12m: 0.101,
@@ -486,6 +532,12 @@ const MOCK_FII_INDICATORS = {
 // quem ela NÃO sondou (ações comuns: nenhuma consulta extra).
 const MOCK_INDICATOR_CALLS = {};
 
+// Contador de consultas à rota /v2/fii/portfolio por símbolo —
+// prova a sonda da ETAPA 4 e o REAPROVEITAMENTO da carteira: quem é
+// classificado pela sonda paga exatamente 1 chamada (a mesma que
+// monta o payload), e ações comuns pagam 0.
+const MOCK_PORTFOLIO_CALLS = {};
+
 function startMockBrapi() {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
@@ -505,7 +557,9 @@ function startMockBrapi() {
         return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
       }
       if (u.pathname.endsWith('/v2/fii/portfolio')) {
-        const fx = MOCK_FII_PORTFOLIO[u.searchParams.get('symbols')];
+        const sym = u.searchParams.get('symbols');
+        MOCK_PORTFOLIO_CALLS[sym] = (MOCK_PORTFOLIO_CALLS[sym] || 0) + 1;
+        const fx = MOCK_FII_PORTFOLIO[sym];
         return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
       }
       const m = u.pathname.match(/\/quote\/([A-Z0-9]+)$/);
@@ -808,45 +862,81 @@ async function getJson(port, route, deviceId) {
     check('rota v2 preenche só o que faltava (valor patrimonial: R$ 168,42)', hgInd('navPerShare') && hgInd('navPerShare').display === `R$${NBSP}168,42`, hgInd('navPerShare'));
     check('rota v2 preenche cotistas (450.000)', hgInd('totalInvestors') && hgInd('totalInvestors').display === '450.000', hgInd('totalInvestors'));
 
-    console.log('\n[21] BTCI11 — FII sem setor e sem NENHUM campo de fundo na cotação (etapa 3)');
+    console.log('\n[21] BTCI11 — FII fora do indicators: a ETAPA 4 classifica pela carteira (CVM)');
+    const btPortBefore = MOCK_PORTFOLIO_CALLS.BTCI11 || 0;
     const bt = await getJson(appPort, '/api/analyze?ticker=BTCI11', 'teste-btci11');
     const btInd = (key) => bt.body.indicators.find((i) => i.key === key);
     check('HTTP 200', bt.status === 200, bt.status);
     check('cotação sem setor (sector = null): nenhum sinal nas etapas 1–2', bt.body.sector == null, bt.body.sector);
-    check('classificado como FII pela ETAPA 3 (isFii = true)', bt.body.isFii === true, bt.body.isFii);
-    check('a sonda da etapa 3 consultou a rota v2 (contador ≥ 1)', (MOCK_INDICATOR_CALLS.BTCI11 || 0) >= 1, MOCK_INDICATOR_CALLS.BTCI11);
+    check('a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.BTCI11 || 0) >= 1, MOCK_INDICATOR_CALLS.BTCI11);
+    check('classificado como FII pela ETAPA 4 (isFii = true)', bt.body.isFii === true, bt.body.isFii);
+    check('carteira buscada UMA vez só: a sonda é reaproveitada no payload (delta = 1)', (MOCK_PORTFOLIO_CALLS.BTCI11 || 0) - btPortBefore === 1, MOCK_PORTFOLIO_CALLS.BTCI11);
     check('degustação completa (tasting = true)', bt.body.tasting === true, bt.body.tasting);
     check('preço com centavos: R$ 10,42', bt.body.priceDisplay === `R$${NBSP}10,42`, bt.body.priceDisplay);
     check('nota EXIBIDA (não é "Dados insuficientes")', typeof bt.body.score.score === 'number' && bt.body.score.label !== 'Dados insuficientes', bt.body.score && { score: bt.body.score.score, label: bt.body.score.label });
     const btKeys = bt.body.score.criteria.map((c) => c.key);
-    check('critérios da nota são os de FII (pvp/dy/leverage/liquidity)', ['pvp', 'dy', 'leverage', 'liquidity'].every((k) => btKeys.includes(k)), btKeys);
+    check('critérios da nota são os de FII presentes (pvp/dy/liquidity)', ['pvp', 'dy', 'liquidity'].every((k) => btKeys.includes(k)), btKeys);
     check('nenhum critério de AÇÃO na nota (pl/roe/margin/debt)', !btKeys.some((k) => ['pl', 'roe', 'margin', 'debt'].includes(k)), btKeys);
-    check('cobertura 4 de 5 (vacância de fundo de papel falta legitimamente)', bt.body.score.criteriaCount === 4 && bt.body.score.criteriaTotal === 5, { count: bt.body.score.criteriaCount, total: bt.body.score.criteriaTotal });
-    check('DY continua o da COTAÇÃO (11,50%), não o da rota v2 (11,80%)', btInd('dy') && btInd('dy').display === '11,50%', btInd('dy'));
-    check('P/VP continua o da COTAÇÃO (0,92), não o da rota v2 (0,96)', btInd('pvp') && btInd('pvp').display === '0,92', btInd('pvp'));
-    check('valor patrimonial por cota (rota v2): R$ 10,85', btInd('navPerShare') && btInd('navPerShare').display === `R$${NBSP}10,85`, btInd('navPerShare'));
-    check('alavancagem derivada de ativo/patrimônio (rota v2): 5,83%', btInd('leverage') && btInd('leverage').display === '5,83%', btInd('leverage'));
+    check('cobertura 3 de 5 (vacância e alavancagem faltam sem o indicators)', bt.body.score.criteriaCount === 3 && bt.body.score.criteriaTotal === 5, { count: bt.body.score.criteriaCount, total: bt.body.score.criteriaTotal });
+    check('DY da COTAÇÃO (11,50%)', btInd('dy') && btInd('dy').display === '11,50%', btInd('dy'));
+    check('P/VP da COTAÇÃO (0,92)', btInd('pvp') && btInd('pvp').display === '0,92', btInd('pvp'));
     check('liquidez (cotação): R$ 4.200.000', btInd('liquidity') && btInd('liquidity').display === `R$${NBSP}4.200.000`, btInd('liquidity'));
-    check('patrimônio líquido (rota v2): R$ 1.030.000.000', btInd('equity') && btInd('equity').display === `R$${NBSP}1.030.000.000`, btInd('equity'));
-    check('cotistas (rota v2): 98.412', btInd('totalInvestors') && btInd('totalInvestors').display === '98.412', btInd('totalInvestors'));
     check('consistência dos rendimentos: 12 pagamentos em 12 meses', btInd('consistency') && btInd('consistency').display === '12 pagamentos em 12 meses', btInd('consistency'));
+    check('sem indicators: valor patrimonial por cota NÃO entra na grade (ausência honesta)', btInd('navPerShare') === undefined, btInd('navPerShare'));
+    check('sem indicators: alavancagem NÃO entra na grade (ausência honesta)', btInd('leverage') === undefined, btInd('leverage'));
+    check('sem indicators: patrimônio e cotistas NÃO entram na grade', btInd('equity') === undefined && btInd('totalInvestors') === undefined, { equity: btInd('equity'), totalInvestors: btInd('totalInvestors') });
     check('fiiPanel presente e completo (não é { locked })', bt.body.fiiPanel && !bt.body.fiiPanel.locked && typeof bt.body.fiiPanel.fundType === 'object', bt.body.fiiPanel);
-    check('tipo de fundo (rota v2): "Papel — Recebíveis Imobiliários"', bt.body.fiiPanel.fundType.display === 'Papel — Recebíveis Imobiliários', bt.body.fiiPanel.fundType);
+    check('tipo de fundo: display null (nem cotação nem indicators informam — nunca inventado)', bt.body.fiiPanel.fundType.display === null, bt.body.fiiPanel.fundType);
     check('nº de ativos vem do totalItems da carteira: 42', bt.body.fiiPanel.assetsCount.display === '42', bt.body.fiiPanel.assetsCount);
+    check('fonte do nº de ativos é o informe da carteira (set/2026)', bt.body.fiiPanel.assetsCount.source === 'brapi.dev · informe trimestral de set/2026', bt.body.fiiPanel.assetsCount);
     check('vacância do fundo de papel: display null (não informado — nunca zero)', bt.body.fiiPanel.vacancy.display === null, bt.body.fiiPanel.vacancy);
-    check('fiiPortfolio presente', bt.body.fiiPortfolio !== null && typeof bt.body.fiiPortfolio === 'object', bt.body.fiiPortfolio === null ? null : 'presente');
+    check('fiiPortfolio presente (o MESMO da sonda)', bt.body.fiiPortfolio !== null && typeof bt.body.fiiPortfolio === 'object', bt.body.fiiPortfolio === null ? null : 'presente');
     check('carteira: totalItems = 42', bt.body.fiiPortfolio && bt.body.fiiPortfolio.totalItems === 42, bt.body.fiiPortfolio && bt.body.fiiPortfolio.totalItems);
     check('carteira: CRIs listados (2 ativos financeiros)', bt.body.fiiPortfolio && bt.body.fiiPortfolio.financialAssets.length === 2, bt.body.fiiPortfolio && bt.body.fiiPortfolio.financialAssets.length);
 
-    console.log('\n[22] Etapa 3 — ETF sonda e segue igual; ação comum NÃO é sondada');
+    console.log('\n[22] Etapas 3/4 — ETF sonda nas duas rotas e segue igual; ação comum NÃO é sondada');
+    const etfPortBefore = MOCK_PORTFOLIO_CALLS.BOVA11 || 0;
     const etf = await getJson(appPort, '/api/analyze?ticker=BOVA11', 'teste-bova11');
     check('ETF: HTTP 200 (sem erro)', etf.status === 200, etf.status);
-    check('ETF: a etapa 3 sondou a rota v2 (contador ≥ 1)', (MOCK_INDICATOR_CALLS.BOVA11 || 0) >= 1, MOCK_INDICATOR_CALLS.BOVA11);
-    check('ETF: segue NÃO-FII (isFii = false) — a rota v2 voltou vazia', etf.body.isFii === false, etf.body.isFii);
+    check('ETF: a etapa 3 sondou o indicators (contador ≥ 1)', (MOCK_INDICATOR_CALLS.BOVA11 || 0) >= 1, MOCK_INDICATOR_CALLS.BOVA11);
+    check('ETF: a etapa 4 sondou a carteira (delta ≥ 1)', (MOCK_PORTFOLIO_CALLS.BOVA11 || 0) - etfPortBefore >= 1, MOCK_PORTFOLIO_CALLS.BOVA11);
+    check('ETF: segue NÃO-FII (isFii = false) — indicators E carteira voltaram vazios', etf.body.isFii === false, etf.body.isFii);
     check('ETF: nota suprimida por cobertura 0, como antes (score = null)', etf.body.score && etf.body.score.score === null && etf.body.score.label === 'Dados insuficientes', etf.body.score && { score: etf.body.score.score, label: etf.body.score.label });
     check('ETF: sem painel nem carteira (fiiPanel/fiiPortfolio null)', etf.body.fiiPanel === null && etf.body.fiiPortfolio === null, { panel: etf.body.fiiPanel, portfolio: etf.body.fiiPortfolio });
-    check('regressão: PETR4 NUNCA foi sondado na rota v2 (contador = 0)', (MOCK_INDICATOR_CALLS.PETR4 || 0) === 0, MOCK_INDICATOR_CALLS.PETR4);
-    check('regressão: VALE3 NUNCA foi sondado na rota v2 (contador = 0)', (MOCK_INDICATOR_CALLS.VALE3 || 0) === 0, MOCK_INDICATOR_CALLS.VALE3);
+    check('regressão: PETR4 NUNCA foi sondado no indicators (contador = 0)', (MOCK_INDICATOR_CALLS.PETR4 || 0) === 0, MOCK_INDICATOR_CALLS.PETR4);
+    check('regressão: VALE3 NUNCA foi sondado no indicators (contador = 0)', (MOCK_INDICATOR_CALLS.VALE3 || 0) === 0, MOCK_INDICATOR_CALLS.VALE3);
+    check('regressão: PETR4 NUNCA foi sondado na carteira (contador = 0)', (MOCK_PORTFOLIO_CALLS.PETR4 || 0) === 0, MOCK_PORTFOLIO_CALLS.PETR4);
+    check('regressão: VALE3 NUNCA foi sondado na carteira (contador = 0)', (MOCK_PORTFOLIO_CALLS.VALE3 || 0) === 0, MOCK_PORTFOLIO_CALLS.VALE3);
+
+    console.log('\n[23] VGIA11 — FIAGRO fora do indicators: a ETAPA 4 classifica pela carteira (CVM)');
+    const vgPortBefore = MOCK_PORTFOLIO_CALLS.VGIA11 || 0;
+    const vg = await getJson(appPort, '/api/analyze?ticker=VGIA11', 'teste-vgia11');
+    const vgInd = (key) => vg.body.indicators.find((i) => i.key === key);
+    check('HTTP 200', vg.status === 200, vg.status);
+    check('cotação sem setor (sector = null): nenhum sinal nas etapas 1–2', vg.body.sector == null, vg.body.sector);
+    check('a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.VGIA11 || 0) >= 1, MOCK_INDICATOR_CALLS.VGIA11);
+    check('classificado como FII/FIAGRO pela ETAPA 4 (isFii = true)', vg.body.isFii === true, vg.body.isFii);
+    check('carteira buscada UMA vez só: a sonda é reaproveitada no payload (delta = 1)', (MOCK_PORTFOLIO_CALLS.VGIA11 || 0) - vgPortBefore === 1, MOCK_PORTFOLIO_CALLS.VGIA11);
+    check('degustação completa (tasting = true)', vg.body.tasting === true, vg.body.tasting);
+    check('preço com centavos: R$ 9,35', vg.body.priceDisplay === `R$${NBSP}9,35`, vg.body.priceDisplay);
+    check('nota EXIBIDA (não é "Dados insuficientes")', typeof vg.body.score.score === 'number' && vg.body.score.label !== 'Dados insuficientes', vg.body.score && { score: vg.body.score.score, label: vg.body.score.label });
+    const vgKeys = vg.body.score.criteria.map((c) => c.key);
+    check('critérios da nota são os de FII presentes (pvp/dy/liquidity)', ['pvp', 'dy', 'liquidity'].every((k) => vgKeys.includes(k)), vgKeys);
+    check('nenhum critério de AÇÃO na nota (pl/roe/margin/debt)', !vgKeys.some((k) => ['pl', 'roe', 'margin', 'debt'].includes(k)), vgKeys);
+    check('cobertura 3 de 5 (vacância e alavancagem faltam sem o indicators)', vg.body.score.criteriaCount === 3 && vg.body.score.criteriaTotal === 5, { count: vg.body.score.criteriaCount, total: vg.body.score.criteriaTotal });
+    check('DY da COTAÇÃO (13,50%)', vgInd('dy') && vgInd('dy').display === '13,50%', vgInd('dy'));
+    check('P/VP da COTAÇÃO (0,98)', vgInd('pvp') && vgInd('pvp').display === '0,98', vgInd('pvp'));
+    check('liquidez (cotação): R$ 1.500.000', vgInd('liquidity') && vgInd('liquidity').display === `R$${NBSP}1.500.000`, vgInd('liquidity'));
+    check('consistência dos rendimentos: 12 pagamentos em 12 meses', vgInd('consistency') && vgInd('consistency').display === '12 pagamentos em 12 meses', vgInd('consistency'));
+    check('fiiPanel presente e completo (não é { locked })', vg.body.fiiPanel && !vg.body.fiiPanel.locked && typeof vg.body.fiiPanel.fundType === 'object', vg.body.fiiPanel);
+    check('tipo de fundo: display null (não informado — nunca inventado)', vg.body.fiiPanel.fundType.display === null, vg.body.fiiPanel.fundType);
+    check('nº de ativos vem do totalItems da carteira: 28', vg.body.fiiPanel.assetsCount.display === '28', vg.body.fiiPanel.assetsCount);
+    check('vacância do FIAGRO de papel: display null (não informado — nunca zero)', vg.body.fiiPanel.vacancy.display === null, vg.body.fiiPanel.vacancy);
+    check('fiiPortfolio presente (o MESMO da sonda)', vg.body.fiiPortfolio !== null && typeof vg.body.fiiPortfolio === 'object', vg.body.fiiPortfolio === null ? null : 'presente');
+    check('carteira: totalItems = 28', vg.body.fiiPortfolio && vg.body.fiiPortfolio.totalItems === 28, vg.body.fiiPortfolio && vg.body.fiiPortfolio.totalItems);
+    check('carteira: CRAs listados (2 ativos financeiros, maior valor primeiro)', vg.body.fiiPortfolio && vg.body.fiiPortfolio.financialAssets.length === 2 && vg.body.fiiPortfolio.financialAssets[0].issuer === 'SECURITIZADORA AGRO', vg.body.fiiPortfolio && vg.body.fiiPortfolio.financialAssets.map((a) => a.issuer));
+    const vgAllocCra = vg.body.fiiPortfolio && vg.body.fiiPortfolio.allocations.find((a) => a.assetClass === 'cra');
+    check('carteira: alocação em CRAs = 93,75%, rotulada em linguagem simples', vgAllocCra && vgAllocCra.pctDisplay === '93,75%' && vgAllocCra.label.includes('CRAs'), vgAllocCra);
   } finally {
     child.kill();
   }
