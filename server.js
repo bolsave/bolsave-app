@@ -80,7 +80,7 @@ const ADS_SLOTS = {
  * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
  * sem esperar o TTL de 20 minutos expirar.
  */
-const ANALYSIS_CACHE_NS = 'bolsave-analysis:v3';
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v4';
 
 const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
 
@@ -251,10 +251,11 @@ function normalize(ticker, r) {
   // Classificação de FII — ETAPA 1 (só a cotação): é FII se a cotação
   // entregar algum dado próprio de fundo. ISTO NÃO BASTA: há FIIs cuja
   // cotação não traz NENHUM desses campos (caso real: CPTS11, fundo de
-  // fundos — os dados dele vivem nas rotas v2). As ETAPAS 2 e 3, em
+  // fundos — os dados dele vivem nas rotas v2). As ETAPAS 2, 3 e 4, em
   // analyze(), usam o sinal do setor ("Fundos Imobiliários"), a sonda
-  // pelo perfil do ticker (sufixo 11) e a confirmação/indicadores da
-  // rota /v2/fii/indicators.
+  // pelo perfil do ticker (sufixo 11), a confirmação/indicadores da
+  // rota /v2/fii/indicators e, por fim, a sonda pela carteira do
+  // informe da CVM (/v2/fii/portfolio).
   const isFii =
     indicators.fundType != null ||
     isNum(indicators.vacancy) ||
@@ -442,7 +443,9 @@ async function analyze(ticker) {
   // sufixo 11) NUNCA pagam essa consulta extra — cota e tempo de
   // resposta delas ficam intactos. Tickers 11 que não são FII (ETFs,
   // units) pagam uma única consulta que volta vazia e seguem
-  // exatamente como antes, sem erro.
+  // exatamente como antes, sem erro. E quando nem a rota de
+  // indicadores conhece o fundo, ainda resta a ETAPA 4 — a sonda
+  // pela carteira do informe da CVM — logo abaixo.
   const sectorSaysFii =
     typeof n.sector === 'string' && /fundos imobili[aá]rios/i.test(n.sector);
   const fundTickerProfile = /11$/.test(ticker);
@@ -470,18 +473,52 @@ async function analyze(ticker) {
     }
   }
 
+  // ---- Classificação de FII, ETAPA 4 (sonda pela CARTEIRA) ----
+  // Reteste em produção após a etapa 3 (139 fundos não reconhecidos):
+  // 59 corrigidos, mas 80 restaram — 34 FIAGROs, 19 FI-Infra, 13 FIP
+  // e até FIIs comuns como o BTCI11. A rota /v2/fii/indicators NÃO
+  // cobre esses fundos, mas a rota da CARTEIRA cobre: o informe
+  // trimestral que o fundo declara à CVM existe para o BTCI11 (59
+  // itens, 82% em CRIs) mesmo sem ele constar dos indicadores. Então,
+  // para o ticker com perfil de fundo que NENHUMA etapa anterior
+  // classificou, sondamos a carteira: se o informe existir e tiver
+  // itens (totalItems > 0), o ativo É um fundo — ação e ETF não têm
+  // informe de FII na CVM, então a sonda deles volta vazia e eles
+  // seguem exatamente como antes, sem erro. A carteira da sonda é
+  // REAPROVEITADA no payload (bloco seguinte): nada de buscar 2 vezes.
+  let fiiPortfolio = null;
+  if (!isFii && fundTickerProfile) {
+    const probePortfolio = await fetchFiiPortfolio(ticker, {
+      baseUrl: BRAPI_BASE_URL,
+      token: BRAPI_TOKEN,
+    });
+    if (probePortfolio && isNum(probePortfolio.totalItems) && probePortfolio.totalItems > 0) {
+      isFii = true;
+      fiiPortfolio = probePortfolio;
+      if (!fundSource) {
+        // A fonte destes dados é o próprio informe: usamos a
+        // referência dele (ex.: "set/2026") — nunca uma data inventada.
+        fundSource = probePortfolio.referenceDisplay
+          ? `brapi.dev · informe trimestral de ${probePortfolio.referenceDisplay}`
+          : fundSourceText(raw);
+      }
+    }
+  }
+
   // Carteira detalhada (informe trimestral da CVM) — buscada ANTES de
   // montar o payload porque ela também preenche dois indicadores do
   // painel quando a cotação não os traz: o nº de ativos
   // (summary.totalItems da carteira) e a vacância consolidada do fundo
-  // (summary da rota de imóveis). Nunca lança: falha vira null e a
-  // análise principal segue intacta.
-  let fiiPortfolio = null;
+  // (summary da rota de imóveis). Se a ETAPA 4 já a buscou na sonda,
+  // ela é reaproveitada aqui — a rota não é chamada de novo. Nunca
+  // lança: falha vira null e a análise principal segue intacta.
   if (isFii) {
-    fiiPortfolio = await fetchFiiPortfolio(ticker, {
-      baseUrl: BRAPI_BASE_URL,
-      token: BRAPI_TOKEN,
-    });
+    if (!fiiPortfolio) {
+      fiiPortfolio = await fetchFiiPortfolio(ticker, {
+        baseUrl: BRAPI_BASE_URL,
+        token: BRAPI_TOKEN,
+      });
+    }
     if (fiiPortfolio) {
       if (!isNum(ind.assetsCount) && isNum(fiiPortfolio.totalItems)) {
         ind.assetsCount = fiiPortfolio.totalItems;

@@ -129,7 +129,7 @@ dependências npm — é só `node server.js`.
   `symbol_mismatch` e nada é exibido. Sem chave configurada, responde
   `server_not_configured` com aviso claro. **Nunca** exibimos dados de
   outro ativo no lugar do pedido.
-- **Classificação de FII em três etapas (correções de 2026-12-21):** a
+- **Classificação de FII em quatro etapas (correções de 2026-12-21):** a
   cotação classifica na etapa 1 (algum campo próprio de fundo:
   tipo/vacância/inadimplência/nº de ativos). Há FIIs cuja cotação não
   traz NENHUM desses campos — caso real: **CPTS11** (fundo de fundos),
@@ -157,8 +157,26 @@ dependências npm — é só `node server.js`.
   idêntica à da etapa 2. Ações comuns (sem sufixo 11) nunca pagam
   essa consulta extra; tickers 11 que não são FII (ETFs, units)
   pagam uma única consulta que volta vazia e seguem exatamente como
-  antes, sem erro. Junto, o cache tem namespace versionado
-  (`bolsave-analysis:v3`): ao subir uma correção de
+  antes, sem erro. Na **etapa 4** (reteste em produção após a etapa
+  3: dos 139 fundos não reconhecidos, 59 foram corrigidos e 80
+  restaram — 34 FIAGROs, 19 FI-Infra, 13 FIP e até FIIs comuns), a
+  rota de indicadores se mostrou insuficiente: ela **não cobre** a
+  maioria desses fundos, mas a rota da **carteira** cobre — o
+  informe trimestral da CVM existe para o **BTCI11** (59 itens, 82%
+  em CRIs) mesmo sem ele constar dos indicadores. Para o ticker com
+  perfil de fundo que nenhuma etapa anterior classificou, a sonda
+  passa a ser a carteira (`/v2/fii/portfolio`): se o informe existir
+  e tiver itens (`totalItems > 0`), o ativo **é** um fundo — ação e
+  ETF não têm informe de FII na CVM, então a sonda deles volta vazia
+  e eles seguem como antes. A carteira obtida na sonda é
+  **reaproveitada** no payload (não há segunda busca), e os
+  indicadores desses fundos são os da cotação mais o que a carteira
+  preenche (nº de ativos, vacância consolidada) — sem inventar nada:
+  a cobertura da nota decide honestamente se ela aparece (o BTCI11,
+  com P/VP, DY e liquidez, exibe nota; um fundo sem dado suficiente
+  segue com "dados insuficientes", mas agora classificado como
+  fundo, com painel e carteira). Junto, o cache tem namespace
+  versionado (`bolsave-analysis:v4`): ao subir uma correção de
   formato/classificação, incremente a versão para os payloads
   antigos serem abandonados na hora, sem esperar o TTL.
 - **Preço sempre com centavos:** o `priceDisplay` usa formato de
@@ -184,7 +202,11 @@ carteira** que o fundo declara à CVM, em duas rotas da API v2 da brapi
 indicadores atuais do fundo (`priceToNav`, `dividendYield12m`,
 `navPerShare`, `equity`, `totalAssets`, `totalInvestors`,
 `segmentType`...) e é a base das **etapas 2 e 3 da classificação de
-FII** descrita em "Como o app funciona":
+FII** descrita em "Como o app funciona". A rota `/v2/fii/portfolio`,
+por sua vez, é a base da **etapa 4**: a cobertura dela é maior que a
+do indicators, então a existência de um informe com itens confirma
+o fundo que nenhuma etapa anterior reconheceu (e o resultado da
+sonda é o próprio `fiiPortfolio` do payload, sem busca duplicada):
 
 - `GET {BRAPI_BASE_URL}/v2/fii/properties?symbols=TICKER` — imóveis
   físicos do informe trimestral: `name`, `address` (endereço com
@@ -502,17 +524,22 @@ Com o servidor rodando localmente:
 > contagem por assinaturas iniciadas, botão para `/app`, Play Store em
 > "Em breve", aviso educacional, contato e link da privacidade —,
 > `/app` serve o aplicativo e o manifest aponta `start_url`/`scope`
-> para `/app`), a **classificação de FII em três etapas** (a brapi
-> simulada serve também a rota `/v2/fii/indicators`: o CPTS11, cuja
-> cotação não traz nenhum campo de fundo, sai classificado como FII
-> com nota pelos critérios de FII, painel e carteira; o HGLG11
-> prova que a cotação continua a fonte primária, com a rota v2 só
-> preenchendo lacunas; o BTCI11, cuja cotação não traz nem o setor,
-> é classificado pela etapa 3 — sonda pelo sufixo 11 — com a mesma
-> mesclagem; e o contador de chamadas à rota no mock prova que o
-> ETF BOVA11 é sondado e segue inalterado, enquanto PETR4 e VALE3
-> nunca são sondados) e o **preço com centavos** (`priceDisplay`
-> com 2 casas decimais). Passou integralmente em 2026-12-21.
+> para `/app`), a **classificação de FII em quatro etapas** (a brapi
+> simulada serve também as rotas `/v2/fii/indicators` e
+> `/v2/fii/portfolio`: o CPTS11, cuja cotação não traz nenhum campo
+> de fundo, sai classificado como FII com nota pelos critérios de
+> FII, painel e carteira; o HGLG11 prova que a cotação continua a
+> fonte primária, com a rota v2 só preenchendo lacunas; o BTCI11,
+> cuja cotação não traz nem o setor e que a rota de indicators NÃO
+> devolve, é classificado pela etapa 4 — sonda pela carteira do
+> informe da CVM — com nota pelos critérios presentes (P/VP, DY e
+> liquidez) e a carteira da sonda reaproveitada no payload; o
+> VGIA11 cobre o mesmo caminho para os FIAGROs; e os contadores de
+> chamadas às rotas no mock provam que o ETF BOVA11 é sondado nas
+> duas rotas e segue inalterado, enquanto PETR4 e VALE3 nunca são
+> sondados em rota nenhuma) e o **preço com centavos**
+> (`priceDisplay` com 2 casas decimais). Passou integralmente em
+> 2026-12-21.
 
 ---
 
