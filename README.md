@@ -384,12 +384,45 @@ Regras de confiança do detalhe:
   registrado em `lib/usage.js` como degustação daquele visitante,
   `lib/gating.js` devolve o payload integral com `tasting: true` e
   `locked: null`. Esconder só no cliente NÃO é considerado proteção.
-- **Como o Premium será reconhecido:** exclusivamente por
+- **Como o Premium será reconhecido:** por
   `subscription.isSubscriber(identity)` no servidor (hoje, stub que
-  retorna `false` — ver a próxima seção). Quando o Play Billing for
-  integrado, a assinatura validada libera o plano sem nenhuma mudança
-  no gating. Não há "modo dono" nem prévia de planos neste pacote: a
-  identidade é o `X-Device-Id` (e, no futuro, a conta do usuário).
+  retorna `false` — ver a próxima seção) ou pelo **acesso do
+  proprietário** (abaixo), que usa o mesmo caminho de gating. Quando o
+  Play Billing for integrado, a assinatura validada libera o plano sem
+  nenhuma mudança no gating. A identidade é o `X-Device-Id` (e, no
+  futuro, a conta do usuário).
+
+### Acesso do proprietário (dono)
+
+Para o dono do Bolsavê testar o app publicado **sem pagar a própria
+assinatura** (e sem depender do Play Billing), o servidor reconhece o
+aparelho dele como Premium por um código secreto:
+
+- **Ligar/desligar:** defina a variável de ambiente
+  **`OWNER_UNLOCK_CODE`** no painel da hospedagem com um código forte.
+  O código vive **só** nessa variável — nunca no código-fonte, nunca
+  em log, nunca em resposta da API. **Sem a variável (ou vazia), o
+  recurso fica desligado** e qualquer cabeçalho é ignorado.
+- **Como funciona:** o aparelho envia o código no cabeçalho
+  `X-Owner-Code` das chamadas à API. O servidor confere em tempo
+  constante (`lib/subscription.js`, `isOwnerCode`) e, se conferir,
+  trata aquele visitante **como assinante** pelo mesmo `isPremium` das
+  rotas: análises ilimitadas e sempre completas, comparador liberado,
+  sem anúncios e **sem consumir a cota gratuita** (nem a degustação).
+  Código errado = plano gratuito normal, sem nenhuma mensagem que
+  revele a existência do recurso (a tela mostra só "código não
+  reconhecido" ao tentar ativar).
+- **Como o dono ativa no aparelho:** no rodapé do app há um item
+  discreto **"Acesso do proprietário"**. Ele toca, digita o código uma
+  única vez e o app guarda o código **só naquele aparelho**
+  (localStorage, chave `bolsave.ownerCode`) e passa a enviá-lo. Com o
+  código aceito, o item vira **"Acesso do proprietário ativo"**, com a
+  opção **"remover deste aparelho"** (apaga o código do aparelho e o
+  app volta ao plano gratuito). Se um dia o código for trocado no
+  servidor, o código antigo guardado deixa de conferir e o app o
+  remove do aparelho sozinho na abertura.
+- **Trocar o código:** basta mudar `OWNER_UNLOCK_CODE` na hospedagem e
+  reiniciar o serviço; o dono digita o código novo no aparelho.
 
 ### Contador
 
@@ -479,6 +512,7 @@ pontos de integração marcados no HTML/JS.
 | Variável | Obrigatória | Descrição |
 |---|---|---|
 | `BRAPI_TOKEN` | Sim (para analisar) | Chave mestra da brapi.dev (plano Pro). Só no servidor. |
+| `OWNER_UNLOCK_CODE` | Não | Código secreto do acesso do proprietário (ver "Acesso do proprietário" abaixo). Só no servidor; vazio/ausente = recurso desligado. |
 | `PORT` | Não | Porta do servidor (padrão `3000`; a hospedagem costuma injetar). |
 | `FREE_DAILY_LIMIT` | Não | Análises gratuitas por dia/dispositivo (padrão `5`). |
 | `BRAPI_BASE_URL` | Não | Base da API brapi (padrão `https://brapi.dev/api`). |
@@ -568,13 +602,31 @@ Com o servidor rodando localmente:
    compare devolve as duas análises completas; a trava anti-bug vale
    para os dois lados, igual à análise individual.)
 
+7. **Acesso do proprietário** — suba o servidor com
+   `OWNER_UNLOCK_CODE=um-codigo-forte` e repita análises com o
+   cabeçalho do dono:
+   ```bash
+   curl "http://localhost:3000/api/analyze?ticker=VALE3" -H "X-Device-Id: dono" -H "X-Owner-Code: um-codigo-forte"
+   curl "http://localhost:3000/api/usage" -H "X-Device-Id: dono"
+   ```
+   Esperado: a análise vem com `plan: "pro"` e conteúdo completo mesmo
+   sendo a 2ª ou a 6ª do dia, e o `/api/usage` **sem** o cabeçalho
+   mostra `used: 0` — a cota gratuita do aparelho não foi consumida.
+   Com o código errado (ou sem a variável no servidor), tudo se
+   comporta como o plano gratuito normal. No app, o dono ativa pelo
+   item "Acesso do proprietário" no rodapé.
+
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 326 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 354 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
 > o recorte do plano gratuito parcial (blocos pagos ausentes/marcados),
-> o comparador recusado sem consumir vagas, a unidade de
+> o comparador recusado sem consumir vagas, o **acesso do
+> proprietário** (código certo = Premium completo sem consumir a cota
+> e com o comparador liberado; código errado = gratuito normal; sem a
+> variável `OWNER_UNLOCK_CODE`, o cabeçalho é ignorado; o código nunca
+> aparece nas respostas; item discreto presente no front), a unidade de
 > `lib/gating.js` (assinante vê tudo, degustação integral, parcial
 > recortado e o payload do cache nunca é mutado), `/api/config` dos
 > anúncios (desligado por padrão; slots expostos quando ligado), o
@@ -710,9 +762,11 @@ atenção:
 
 - Integração real do Google Play Billing (verificação de recibos no
   servidor) — módulo marcado em `lib/subscription.js`. Enquanto ela não
-  existe, **ninguém é Premium neste pacote** (`isSubscriber` = `false`)
-  e todo mundo recebe o plano gratuito híbrido (degustação completa do
-  dia + análises parciais) — comportamento esperado e testado.
+  existe, **nenhum cliente é Premium neste pacote** (`isSubscriber` =
+  `false`) e todo mundo recebe o plano gratuito híbrido (degustação
+  completa do dia + análises parciais) — comportamento esperado e
+  testado. A única exceção é o **acesso do proprietário**
+  (`OWNER_UNLOCK_CODE`), para o dono testar o app como assinante.
 - Anúncios: slots reservados e configuráveis, **desligados por padrão**.
   Falta criar a conta/blocos no AdMob e implementar o banner nativo no
   wrapper Android (ver a seção "Anúncios (AdMob)").

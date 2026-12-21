@@ -26,6 +26,12 @@
  * parcial, da 6ª em diante paywall. Revisitar o ativo da degustação no
  * mesmo dia continua entregando a análise completa.
  *
+ * ACESSO DO PROPRIETÁRIO: se a variável OWNER_UNLOCK_CODE estiver
+ * definida, o aparelho que enviar esse código no cabeçalho X-Owner-Code
+ * é tratado como assinante (Premium) por isPremium() — sem consumir a
+ * cota gratuita. Sem a variável, o cabeçalho é ignorado. O código nunca
+ * aparece em respostas nem em logs. Ver lib/subscription.js.
+ *
  * A chave da brapi fica SOMENTE aqui, na variável de ambiente BRAPI_TOKEN,
  * e viaja apenas no cabeçalho Authorization: Bearer — nunca na URL e nunca
  * é enviada ao cliente.
@@ -120,6 +126,24 @@ function identityOf(req) {
   if (deviceId && deviceId.length <= 128) return `device:${deviceId}`;
   // Sem device id, usa IP (precisão menor, mas mantém a regra funcionando).
   return `ip:${req.socket.remoteAddress || 'unknown'}`;
+}
+
+/** Código de acesso do proprietário enviado pelo aparelho, se houver. */
+function ownerCodeOf(req) {
+  return (req.headers['x-owner-code'] || '').toString();
+}
+
+/**
+ * Este visitante recebe o plano Premium? Sim em dois casos, decididos
+ * AQUI no servidor: (1) é o PROPRIETÁRIO — o cabeçalho X-Owner-Code
+ * confere com a variável OWNER_UNLOCK_CODE (ver lib/subscription.js;
+ * sem a variável, o cabeçalho é ignorado); ou (2) é assinante pelo
+ * Google Play Billing (lib/subscription.js). Nos dois casos vale o
+ * MESMO caminho de gating — não há um segundo sistema de planos.
+ */
+async function isPremium(req, identity) {
+  if (subscription.isOwnerCode(ownerCodeOf(req))) return true;
+  return subscription.isSubscriber(identity);
 }
 
 /* --------------------------------- brapi --------------------------------- */
@@ -849,7 +873,7 @@ async function handleAnalyze(req, res, url) {
     });
   }
 
-  const subscriber = await subscription.isSubscriber(identity);
+  const subscriber = await isPremium(req, identity);
   // Freemium por ATIVO DISTINTO: repetir um ativo já analisado hoje não
   // consome vaga nova (canAnalyze libera); ativo novo exige vaga restante.
   if (!subscriber && !usage.canAnalyze(identity, ticker)) {
@@ -920,7 +944,7 @@ async function handleCompare(req, res, url) {
     });
   }
 
-  const subscriber = await subscription.isSubscriber(identity);
+  const subscriber = await isPremium(req, identity);
   if (!subscriber) {
     const u = usage.getUsage(identity);
     return sendJson(res, 402, {
@@ -964,7 +988,7 @@ function handleConfig(req, res) {
 
 async function handleUsage(req, res) {
   const identity = identityOf(req);
-  const subscriber = await subscription.isSubscriber(identity);
+  const subscriber = await isPremium(req, identity);
   if (subscriber) {
     return sendJson(res, 200, { plan: 'pro', used: null, limit: null, remaining: null, tastingSymbol: null, tastingUsed: false });
   }
@@ -973,7 +997,7 @@ async function handleUsage(req, res) {
 
 async function handleSubscriptionStatus(req, res) {
   const identity = identityOf(req);
-  const subscriber = await subscription.isSubscriber(identity);
+  const subscriber = await isPremium(req, identity);
   return sendJson(res, 200, {
     plan: subscriber ? 'pro' : 'free',
     playBillingConfigured: subscription.playBillingConfigured(),
