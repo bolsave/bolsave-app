@@ -54,6 +54,19 @@
     <strong>Isso não é recomendação de investimento.</strong> A decisão final de investir
     (ou não) é sempre sua. Consulte um profissional certificado se precisar de orientação personalizada.</p>
     <p><button class="toggle-btn" id="methodBtn" type="button">Como a nota é calculada</button> · <a href="/privacidade.html">Política de privacidade</a></p>
+    <!-- Acesso do proprietário: item discreto. O código é conferido no
+         SERVIDOR (variável OWNER_UNLOCK_CODE); aqui ele só é guardado no
+         aparelho e enviado no cabeçalho X-Owner-Code. Ver public/app.js. -->
+    <div class="owner-access" id="ownerAccess">
+      <button class="owner-link" id="ownerBtn" type="button">Acesso do proprietário</button>
+      <form id="ownerForm" class="owner-form" hidden>
+        <input id="ownerCodeInput" type="password" placeholder="Código do proprietário"
+               autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <button type="submit" class="owner-activate">Ativar</button>
+        <p class="owner-msg" id="ownerMsg" hidden></p>
+      </form>
+      <p class="owner-active" id="ownerActive" hidden>Acesso do proprietário ativo · <button class="owner-link" id="ownerRemove" type="button">remover deste aparelho</button></p>
+    </div>
   </footer>
 
   <!-- Metodologia da nota (conteúdo educacional, metodologia aberta) -->

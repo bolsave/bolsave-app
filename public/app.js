@@ -170,8 +170,23 @@ function deviceId() {
   return id;
 }
 
+/*
+ * Acesso do proprietário: o código digitado pelo dono fica guardado SÓ
+ * neste aparelho (localStorage, chave própria) e viaja no cabeçalho
+ * X-Owner-Code. Quem confere é o SERVIDOR (variável OWNER_UNLOCK_CODE):
+ * se o código confere, ele trata este aparelho como assinante Premium.
+ * Código errado (ou recurso desligado no servidor) = plano gratuito
+ * normal, sem nenhuma pista na interface além de "código não
+ * reconhecido" ao tentar ativar.
+ */
+const OWNER_STORAGE_KEY = 'bolsave.ownerCode';
+let ownerCodeValue = '';
+try { ownerCodeValue = localStorage.getItem(OWNER_STORAGE_KEY) || ''; } catch { ownerCodeValue = ''; }
+
 function apiHeaders() {
-  return { 'X-Device-Id': deviceId() };
+  const headers = { 'X-Device-Id': deviceId() };
+  if (ownerCodeValue) headers['X-Owner-Code'] = ownerCodeValue;
+  return headers;
 }
 
 /* --------------------------------- estado -------------------------------- */
@@ -433,7 +448,11 @@ async function analyze(ticker) {
 async function loadUsage() {
   try {
     const res = await fetch('/api/usage', { headers: apiHeaders() });
-    if (res.ok) updateUsageChip(await res.json());
+    if (res.ok) {
+      const u = await res.json();
+      updateUsageChip(u);
+      syncOwnerUi(u);
+    }
   } catch { /* sem chip se falhar */ }
 }
 
@@ -808,6 +827,73 @@ $('subscribeBtn').addEventListener('click', async () => {
     showStatus('info', 'A assinatura fica disponível dentro do aplicativo Android do Bolsavê, pela Play Store. As análises gratuitas voltam amanhã. 🙂');
     closePaywall();
   }
+});
+
+/* ------------------------- acesso do proprietário ------------------------ */
+/*
+ * Item discreto no rodapé. Estados: 'entry' (só o item "Acesso do
+ * proprietário"), 'form' (pedindo o código) e 'active' ("Acesso do
+ * proprietário ativo" + remover). A verdade de "ativo" é sempre o plano
+ * que o SERVIDOR devolve em /api/usage — o front nunca decide sozinho.
+ */
+function setOwnerState(state) {
+  const btn = $('ownerBtn');
+  if (!btn) return; // HTML antigo em cache: sem o bloco, sem erro.
+  btn.hidden = state !== 'entry';
+  $('ownerForm').hidden = state !== 'form';
+  $('ownerActive').hidden = state !== 'active';
+}
+
+function syncOwnerUi(u) {
+  if (!u) return;
+  if (ownerCodeValue && u.plan === 'pro') { setOwnerState('active'); return; }
+  if (ownerCodeValue) {
+    // Há código guardado, mas o servidor respondeu plano gratuito: o
+    // código não confere (errado ou recurso desligado). Removemos do
+    // aparelho sem alarde e voltamos ao item de entrada.
+    ownerCodeValue = '';
+    try { localStorage.removeItem(OWNER_STORAGE_KEY); } catch { /* sem persistência */ }
+  }
+  setOwnerState('entry');
+}
+
+$('ownerBtn').addEventListener('click', () => {
+  setOwnerState('form');
+  $('ownerMsg').hidden = true;
+  $('ownerCodeInput').focus();
+});
+
+$('ownerForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const code = $('ownerCodeInput').value.trim();
+  const msg = $('ownerMsg');
+  if (!code) { msg.textContent = 'Digite o código.'; msg.hidden = false; return; }
+  // O código candidato passa a ir no cabeçalho e o servidor decide.
+  ownerCodeValue = code;
+  try {
+    const res = await fetch('/api/usage', { headers: apiHeaders() });
+    const u = res.ok ? await res.json() : null;
+    if (u && u.plan === 'pro') {
+      try { localStorage.setItem(OWNER_STORAGE_KEY, code); } catch { /* sem persistência */ }
+      $('ownerCodeInput').value = '';
+      msg.hidden = true;
+      updateUsageChip(u);
+      setOwnerState('active');
+      showStatus('info', 'Acesso do proprietário ativo neste aparelho. Bom teste! 🙂');
+      return;
+    }
+  } catch { /* cai para a mensagem genérica abaixo */ }
+  // Não conferiu: não guardamos nada e não revelamos o motivo.
+  ownerCodeValue = '';
+  msg.textContent = 'Código não reconhecido.';
+  msg.hidden = false;
+});
+
+$('ownerRemove').addEventListener('click', async () => {
+  ownerCodeValue = '';
+  try { localStorage.removeItem(OWNER_STORAGE_KEY); } catch { /* sem persistência */ }
+  setOwnerState('entry');
+  await loadUsage(); // o chip volta a mostrar o plano gratuito
 });
 
 /* --------------------------------- início -------------------------------- */
