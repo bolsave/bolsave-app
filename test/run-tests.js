@@ -26,7 +26,12 @@
  *   o caminho do assinante é coberto pela unidade de lib/gating.js
  *   (applyPlanGating com subscriber = true) na seção [11].
  * - /api/config com anúncios desligados por padrão;
- * - paywall servido no front com os novos benefícios e preços;
+ * - ROTAS PÚBLICAS: '/' serve a página INSTITUCIONAL (slogan, preço de
+ *   fundador com a contagem por assinaturas iniciadas, botão para /app,
+ *   Play Store em "Em breve", aviso educacional, contato e link da
+ *   privacidade) e '/app' serve o APLICATIVO como antes; o manifest PWA
+ *   aponta start_url e scope para /app;
+ * - paywall servido no front do app com os novos benefícios e preços;
  * - assinatura: status free + verify 501 (stub honesto do Play Billing);
  * - CARTEIRA DETALHADA de FIIs (rotas v2 /fii/properties e
  *   /fii/portfolio da brapi simulada): presente integral na degustação
@@ -492,10 +497,11 @@ async function getJson(port, route, deviceId) {
     const verifyBody = await verifyRes.json().catch(() => null);
     check('verify: 501 play_billing_not_configured', verifyRes.status === 501 && verifyBody.error.type === 'play_billing_not_configured', { status: verifyRes.status, body: verifyBody });
 
-    console.log('\n[11] Front: paywall com benefícios, preços e a degustação diária');
-    const homeRes = await fetch(`http://127.0.0.1:${appPort}/`);
+    console.log('\n[11] Front: app em /app (paywall, preços, degustação), institucional em /, manifest');
+    const homeRes = await fetch(`http://127.0.0.1:${appPort}/app`);
     const home = await homeRes.text();
-    check('página inicial 200', homeRes.status === 200, homeRes.status);
+    check('/app responde 200 (o aplicativo)', homeRes.status === 200, homeRes.status);
+    check('/app é o app (formulário de busca presente)', home.includes('id="searchForm"'));
     check('paywall cita R$ 9,90 (fundador)', home.includes('R$ 9,90'));
     check('paywall cita 500 primeiros', home.includes('500 primeiros'));
     check('paywall cita R$ 19,90 (cheio)', home.includes('R$ 19,90'));
@@ -510,6 +516,30 @@ async function getJson(port, route, deviceId) {
     const appJs = await appJsRes.text();
     check('front tem o selo "Degustação completa de hoje"', appJs.includes('Degustação completa de hoje'));
     check('front mostra o estado da degustação no chip de uso', appJs.includes('tastingSymbol'));
+
+    const landRes = await fetch(`http://127.0.0.1:${appPort}/`);
+    const land = await landRes.text();
+    check('/ responde 200 (a página institucional)', landRes.status === 200, landRes.status);
+    check('institucional NÃO é o app (sem formulário de busca)', !land.includes('id="searchForm"'));
+    check('institucional: slogan "Antes de investir, veja além."', land.includes('Antes de investir, veja além.'));
+    check('institucional: nota explicada e "o que faria a nota mudar"', land.includes('o que faria a nota mudar'));
+    check('institucional: carteira detalhada do informe da CVM', land.includes('carteira detalhada do informe trimestral da CVM'));
+    check('institucional: comparador citado', land.includes('Comparador de 2 ativos'));
+    check('institucional: grátis — 1 análise completa por dia', land.includes('primeira análise é completa e grátis'));
+    check('institucional: preço de fundador R$ 9,90/mês em destaque', land.includes('R$ 9,90'));
+    check('institucional: 500 primeiros assinantes', land.includes('500 primeiros'));
+    check('institucional: 7 dias grátis', land.includes('7 dias grátis'));
+    check('institucional: preço cheio R$ 19,90/mês', land.includes('R$ 19,90'));
+    check('institucional: contagem por assinaturas iniciadas (honestidade)', land.includes('assinaturas iniciadas'));
+    check('institucional: botão "Abrir o app" aponta para /app', land.includes('href="/app"'));
+    check('institucional: Play Store em estado "Em breve" (sem link de loja)', land.includes('Em breve') && !land.includes('play.google.com/store'));
+    check('institucional: aviso educacional visível', land.includes('não é recomendação de investimento'));
+    check('institucional: contato bolsave.app@gmail.com', land.includes('bolsave.app@gmail.com'));
+    check('institucional: link para a política de privacidade', land.includes('href="/privacidade.html"'));
+    const manRes = await fetch(`http://127.0.0.1:${appPort}/manifest.webmanifest`);
+    const manifest = await manRes.json().catch(() => null);
+    check('manifest: start_url = /app', manifest && manifest.start_url === '/app', manifest && manifest.start_url);
+    check('manifest: scope = /app', manifest && manifest.scope === '/app', manifest && manifest.scope);
 
     console.log('\n[12] Unidade — lib/gating.js: assinante, degustação e parcial');
     const fullPayload = {
