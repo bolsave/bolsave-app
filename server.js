@@ -80,7 +80,7 @@ const ADS_SLOTS = {
  * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
  * sem esperar o TTL de 20 minutos expirar.
  */
-const ANALYSIS_CACHE_NS = 'bolsave-analysis:v2';
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v3';
 
 const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
 
@@ -251,9 +251,10 @@ function normalize(ticker, r) {
   // Classificação de FII — ETAPA 1 (só a cotação): é FII se a cotação
   // entregar algum dado próprio de fundo. ISTO NÃO BASTA: há FIIs cuja
   // cotação não traz NENHUM desses campos (caso real: CPTS11, fundo de
-  // fundos — os dados dele vivem nas rotas v2). A ETAPA 2, em
-  // analyze(), usa o sinal do setor ("Fundos Imobiliários") e a
-  // confirmação/indicadores da rota /v2/fii/indicators.
+  // fundos — os dados dele vivem nas rotas v2). As ETAPAS 2 e 3, em
+  // analyze(), usam o sinal do setor ("Fundos Imobiliários"), a sonda
+  // pelo perfil do ticker (sufixo 11) e a confirmação/indicadores da
+  // rota /v2/fii/indicators.
   const isFii =
     indicators.fundType != null ||
     isNum(indicators.vacancy) ||
@@ -419,19 +420,33 @@ async function analyze(ticker) {
   let isFii = n.isFii;
   let fundSource = n.fundSource;
 
-  // ---- Classificação de FII, ETAPA 2 (rotas v2) + mesclagem ----
+  // ---- Classificação de FII, ETAPAS 2 e 3 (rotas v2) + mesclagem ----
   // A etapa 1 (normalize) só enxerga a cotação. Quando ela já classifica
-  // como FII OU o setor da cotação é "Fundos Imobiliários", consultamos
-  // a rota /v2/fii/indicators: se ela devolver o fundo (símbolo exato —
-  // a trava anti-bug vale lá também), o ativo É um FII, e os indicadores
-  // próprios que a cotação não trouxe são preenchidos a partir dela.
-  // Sem esta etapa, um fundo de fundos como o CPTS11 (cuja cotação não
-  // traz NENHUM campo de fundo) era tratado como AÇÃO: nota calculada
-  // com os critérios errados (cobertura baixa → nota suprimida), sem
-  // painel do fundo e sem a carteira detalhada.
+  // como FII OU o setor da cotação é "Fundos Imobiliários" (ETAPA 2),
+  // consultamos a rota /v2/fii/indicators: se ela devolver o fundo
+  // (símbolo exato — a trava anti-bug vale lá também), o ativo É um
+  // FII, e os indicadores próprios que a cotação não trouxe são
+  // preenchidos a partir dela. Sem a etapa 2, um fundo de fundos como o
+  // CPTS11 (cuja cotação não traz NENHUM campo de fundo) era tratado
+  // como AÇÃO: nota calculada com os critérios errados (cobertura
+  // baixa → nota suprimida), sem painel do fundo e sem a carteira.
+  //
+  // ETAPA 3 (varredura completa de 2026-12-21: 2.341 ativos, 83 fundos
+  // FII/FIAGRO escapando das etapas 1–2): há fundos cuja cotação não
+  // traz NEM o setor (casos reais: BTCI11, RURA11 e boa parte dos
+  // FIAGROs) — nenhum sinal resta na cotação. Para esses, o gatilho é
+  // o próprio ticker: fundo negociado em bolsa usa o sufixo 11. Se o
+  // ativo ainda não foi classificado e o ticker tem esse perfil, a
+  // sonda à rota v2 acontece do mesmo jeito; se ela devolver o fundo,
+  // ele É FII e a mesclagem é idêntica à da etapa 2. Ações comuns (sem
+  // sufixo 11) NUNCA pagam essa consulta extra — cota e tempo de
+  // resposta delas ficam intactos. Tickers 11 que não são FII (ETFs,
+  // units) pagam uma única consulta que volta vazia e seguem
+  // exatamente como antes, sem erro.
   const sectorSaysFii =
     typeof n.sector === 'string' && /fundos imobili[aá]rios/i.test(n.sector);
-  if (isFii || sectorSaysFii) {
+  const fundTickerProfile = /11$/.test(ticker);
+  if (isFii || sectorSaysFii || fundTickerProfile) {
     const fiiInd = await fetchFiiIndicators(ticker, {
       baseUrl: BRAPI_BASE_URL,
       token: BRAPI_TOKEN,

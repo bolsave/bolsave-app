@@ -129,7 +129,7 @@ dependências npm — é só `node server.js`.
   `symbol_mismatch` e nada é exibido. Sem chave configurada, responde
   `server_not_configured` com aviso claro. **Nunca** exibimos dados de
   outro ativo no lugar do pedido.
-- **Classificação de FII em duas etapas (correção de 2026-12-21):** a
+- **Classificação de FII em três etapas (correções de 2026-12-21):** a
   cotação classifica na etapa 1 (algum campo próprio de fundo:
   tipo/vacância/inadimplência/nº de ativos). Há FIIs cuja cotação não
   traz NENHUM desses campos — caso real: **CPTS11** (fundo de fundos),
@@ -146,9 +146,20 @@ dependências npm — é só `node server.js`.
   (única exceção: o DY oficial de 12 meses vence o DY estimado a
   partir dos dividendos pagos). O que nem assim vier fica "não
   informado pela fonte" (ex.: vacância de fundo de fundos), e a
-  cobertura/teto da nota tratam disso. Junto, o cache ganhou
-  namespace versionado (`bolsave-analysis:v2`): ao subir uma correção
-  de formato/classificação, incremente a versão para os payloads
+  cobertura/teto da nota tratam disso. Na **etapa 3** (varredura
+  completa de 2026-12-21: 2.341 ativos testados em produção, 83
+  fundos FII/FIAGRO escapando das etapas 1–2), a cotação de alguns
+  fundos não traz **nem o setor** — casos reais: **BTCI11**, RURA11
+  e boa parte dos FIAGROs. Para esses, o gatilho é o próprio ticker:
+  se o ativo ainda não foi classificado e o ticker tem o perfil de
+  fundo (sufixo **11**), a sonda à rota `/v2/fii/indicators` acontece
+  do mesmo jeito; se ela devolver o fundo, ele é FII, com a mesclagem
+  idêntica à da etapa 2. Ações comuns (sem sufixo 11) nunca pagam
+  essa consulta extra; tickers 11 que não são FII (ETFs, units)
+  pagam uma única consulta que volta vazia e seguem exatamente como
+  antes, sem erro. Junto, o cache tem namespace versionado
+  (`bolsave-analysis:v3`): ao subir uma correção de
+  formato/classificação, incremente a versão para os payloads
   antigos serem abandonados na hora, sem esperar o TTL.
 - **Preço sempre com centavos:** o `priceDisplay` usa formato de
   preço próprio (`fmtPrice`, 2 casas decimais — R$ 6,54, R$ 41,21).
@@ -172,8 +183,8 @@ carteira** que o fundo declara à CVM, em duas rotas da API v2 da brapi
 `GET {BRAPI_BASE_URL}/v2/fii/indicators?symbols=TICKER`, entrega os
 indicadores atuais do fundo (`priceToNav`, `dividendYield12m`,
 `navPerShare`, `equity`, `totalAssets`, `totalInvestors`,
-`segmentType`...) e é a base da **etapa 2 da classificação de FII**
-descrita em "Como o app funciona":
+`segmentType`...) e é a base das **etapas 2 e 3 da classificação de
+FII** descrita em "Como o app funciona":
 
 - `GET {BRAPI_BASE_URL}/v2/fii/properties?symbols=TICKER` — imóveis
   físicos do informe trimestral: `name`, `address` (endereço com
@@ -471,7 +482,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 171 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 203 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -491,12 +502,16 @@ Com o servidor rodando localmente:
 > contagem por assinaturas iniciadas, botão para `/app`, Play Store em
 > "Em breve", aviso educacional, contato e link da privacidade —,
 > `/app` serve o aplicativo e o manifest aponta `start_url`/`scope`
-> para `/app`), a **classificação de FII em duas etapas** (a brapi
+> para `/app`), a **classificação de FII em três etapas** (a brapi
 > simulada serve também a rota `/v2/fii/indicators`: o CPTS11, cuja
 > cotação não traz nenhum campo de fundo, sai classificado como FII
-> com nota pelos critérios de FII, painel e carteira; e o HGLG11
+> com nota pelos critérios de FII, painel e carteira; o HGLG11
 > prova que a cotação continua a fonte primária, com a rota v2 só
-> preenchendo lacunas) e o **preço com centavos** (`priceDisplay`
+> preenchendo lacunas; o BTCI11, cuja cotação não traz nem o setor,
+> é classificado pela etapa 3 — sonda pelo sufixo 11 — com a mesma
+> mesclagem; e o contador de chamadas à rota no mock prova que o
+> ETF BOVA11 é sondado e segue inalterado, enquanto PETR4 e VALE3
+> nunca são sondados) e o **preço com centavos** (`priceDisplay`
 > com 2 casas decimais). Passou integralmente em 2026-12-21.
 
 ---
