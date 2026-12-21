@@ -1137,7 +1137,10 @@ async function getJson(port, route, deviceId, extraHeaders) {
     check('paywall cita R$ 9,90 (fundador)', home.includes('R$ 9,90'));
     check('paywall cita 500 primeiros', home.includes('500 primeiros'));
     check('paywall cita R$ 19,90 (cheio)', home.includes('R$ 19,90'));
-    check('paywall cita 7 dias grátis', home.includes('7 dias grátis'));
+    check('paywall (Rota A): título "O Bolsavê Premium está chegando"', home.includes('O Bolsavê Premium está chegando'));
+    check('paywall (Rota A): subtítulo "Assinatura em breve, pela Play Store"', home.includes('Assinatura em breve, pela Play Store'));
+    check('paywall (Rota A): botão desativado "Premium em breve"', home.includes('id="subscribeBtn" class="subscribe-btn" disabled') && home.includes('>Premium em breve</button>'));
+    check('paywall (Rota A): nenhuma oferta ativa de assinar', !home.includes('Assinar com 7 dias grátis') && !home.includes('Assine e libere'));
     check('benefício: o que faria a nota mudar', home.includes('o que faria a nota mudar'));
     check('benefício: comparador', home.includes('Comparador'));
     check('benefício: sem anúncios', home.includes('Sem anúncios'));
@@ -1161,6 +1164,8 @@ async function getJson(port, route, deviceId, extraHeaders) {
     check('institucional: preço de fundador R$ 9,90/mês em destaque', land.includes('R$ 9,90'));
     check('institucional: 500 primeiros assinantes', land.includes('500 primeiros'));
     check('institucional: 7 dias grátis', land.includes('7 dias grátis'));
+    check('institucional (Rota A): Pro anunciado como "em breve"', land.includes('Bolsavê Pro — em breve'));
+    check('institucional (Rota A): 7 dias grátis enquadrado como lançamento', land.includes('No lançamento, com'));
     check('institucional: preço cheio R$ 19,90/mês', land.includes('R$ 19,90'));
     check('institucional: contagem por assinaturas iniciadas (honestidade)', land.includes('assinaturas iniciadas'));
     check('institucional: botão "Abrir o app" aponta para /app', land.includes('href="/app"'));
