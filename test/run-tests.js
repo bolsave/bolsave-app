@@ -40,6 +40,16 @@
  *   AUSENTE (null) no parcial do gratuito, fundo sem detalhe não quebra
  *   a análise, símbolo divergente nas rotas novas é ignorado e a lista
  *   de imóveis cai para a da carteira quando /properties diverge.
+ * - CLASSIFICAÇÃO DE FII EM DUAS ETAPAS (correção de 2026-12-21): a
+ *   cotação classifica na etapa 1; o setor "Fundos Imobiliários" e/ou a
+ *   confirmação da rota /v2/fii/indicators classificam na etapa 2, que
+ *   também preenche os indicadores do fundo que a cotação não trouxe.
+ *   Caso CPTS11 (cotação sem NENHUM campo de fundo): sai FII, com nota
+ *   pelos critérios de FII, fiiPanel e fiiPortfolio. A cotação continua
+ *   a fonte primária (HGLG11 não muda: a rota v2 só preenche lacunas).
+ * - PREÇO COM CENTAVOS: priceDisplay usa formato de preço próprio
+ *   (2 casas decimais — R$ 6,54, R$ 38,50); o fmtMoney arredondado
+ *   segue só nos valores grandes (patrimônio, liquidez, carteira).
  *
  * Uso: node test/run-tests.js   (ou: npm test)
  */
@@ -52,6 +62,14 @@ const ROOT = path.join(__dirname, '..');
 const { applyPlanGating } = require(path.join(ROOT, 'lib', 'gating'));
 
 /* ------------------------------ brapi simulada ----------------------------- */
+
+// Pagamentos mensais recentes (para consistência e DY por dividendos).
+function recentMonthlyDividends(rate, count) {
+  return Array.from({ length: count }, (_, i) => ({
+    rate,
+    paymentDate: new Date(Date.now() - (i * 30 + 5) * 24 * 3600 * 1000).toISOString(),
+  }));
+}
 
 const MOCK_QUOTES = {
   PETR4: {
@@ -177,6 +195,23 @@ const MOCK_QUOTES = {
     assetsCount: 1,
     reportDate: '2026-10-01',
   },
+  // CPTS11: FII de fundos (Capitânia) — o caso REAL do defeito
+  // corrigido em 2026-12-21. A cotação NÃO traz nenhum campo próprio
+  // de fundo (sem fundType, vacancyRate, defaultRate, assetsCount);
+  // só o SETOR denuncia o fundo ("Fundos Imobiliários"). Os dados do
+  // fundo vivem nas rotas v2 (indicators/portfolio). Tratado como
+  // ação, ele saía com cobertura 2/6 (DY estimado dos dividendos +
+  // P/VP), nota suprimida, fiiPanel e fiiPortfolio nulos.
+  CPTS11: {
+    symbol: 'CPTS11',
+    longName: 'Capitânia Securities II FII',
+    regularMarketPrice: 6.54,
+    regularMarketChangePercent: 0.61,
+    priceToBook: 0.95,
+    averageDailyVolume3Month: 7510000,
+    summaryProfile: { sector: 'Fundos Imobiliários' },
+    dividendsData: { cashDividends: recentMonthlyDividends(0.04, 12) },
+  },
   // TROC4: a fonte devolve o símbolo ERRADO de propósito (trava anti-bug).
   TROC4: {
     symbol: 'PETR4',
@@ -227,6 +262,13 @@ const MOCK_FII_PROPERTIES = {
   },
   MXRF11: { symbol: 'HGLG11', referenceDate: '2026-09-30', version: 1, summary: { count: 2, totalArea: 150000 }, properties: [MOCK_PROP_A, MOCK_PROP_B] },
   FALL11: { symbol: 'OUTRO11', referenceDate: '2026-09-30', version: 1, summary: { count: 9, totalArea: 9 }, properties: [] },
+  // CPTS11 (FoF): nenhum imóvel e vacância consolidada null — a
+  // vacância de um fundo de fundos falta LEGITIMAMENTE.
+  CPTS11: {
+    symbol: 'CPTS11', cnpj: '00000000001000', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
 };
 
 const MOCK_FII_PORTFOLIO = {
@@ -298,6 +340,68 @@ const MOCK_FII_PORTFOLIO = {
     rights: [],
   },
   MXRF11: { symbol: 'HGLG11', referenceDate: '2026-09-30', version: 1, summary: { totalItems: 5, declaredValue: 400000 }, allocations: [], properties: [MOCK_PROP_A], financialAssets: [], fundHoldings: [], lands: [], rights: [] },
+  // CPTS11 (FoF, espelhando o caso real): 108 itens no informe —
+  // 95 cotas de outros FIIs + 12 CRIs + 1 cota de fundo; alocações
+  // 76,16% em FIIs e 23,83% em CRIs.
+  CPTS11: {
+    symbol: 'CPTS11', cnpj: '00000000001000', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 108, declaredValue: 100000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 13, declaredValue: 23840000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'fii', count: 95, value: 76160000 },
+      { assetClass: 'cri', count: 12, value: 23830000 },
+      { assetClass: 'fund_share', count: 1, value: 10000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cri', name: 'SECURITIZADORA Z - CRI - 999', issuer: 'SECURITIZADORA Z', issuerCnpj: '00000000001100', identifier: 'fa-z', quantity: 10, value: 15000000, issue: '9', series: '1', ticker: null, maturityDate: '2032-06-15', confidential: false },
+      { assetClass: 'cri', name: 'SECURITIZADORA W - CRI - 998', issuer: 'SECURITIZADORA W', issuerCnpj: '00000000001200', identifier: 'fa-w', quantity: 5, value: 8830000, issue: '8', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [
+      { assetClass: 'fii', name: 'HGLG11 - CSHG Logística FII', issuer: 'HGLG11 - CSHG Logística FII', issuerCnpj: '00000000000100', identifier: 'fh-hglg', quantity: 100, value: 20000000, issue: null, series: null, ticker: 'HGLG11', maturityDate: null, confidential: false },
+      { assetClass: 'fii', name: 'KNRI11 - Kinea Renda Imobiliária FII', issuer: 'KNRI11 - Kinea Renda Imobiliária FII', issuerCnpj: '00000000001300', identifier: 'fh-knri', quantity: 100, value: 18000000, issue: null, series: null, ticker: 'KNRI11', maturityDate: null, confidential: false },
+    ],
+    lands: [],
+    rights: [],
+  },
+};
+
+/* ----- fixtures da rota v2 /fii/indicators (schema real da brapi) ----- */
+/*
+ * - CPTS11: indicadores COMPLETOS (é deles que a análise corrigida se
+ *   alimenta: P/VP, DY 12m, valor patrimonial por cota, patrimônio,
+ *   ativo total → alavancagem derivada de 17,00%, cotistas, tipo fof);
+ * - HGLG11: valores de propósito DIFERENTES dos da cotação (P/VP 0,50,
+ *   DY 50%) — a cotação é a fonte primária e TEM de vencer; a rota só
+ *   preenche o que falta (valor patrimonial, patrimônio, cotistas);
+ * - demais tickers: sem fixture — a rota responde { fiis: [] } e a
+ *   análise segue só com a cotação, como antes.
+ */
+const MOCK_FII_INDICATORS = {
+  CPTS11: {
+    symbol: 'CPTS11', asOfDate: '2026-11-30', price: 6.54,
+    navPerShare: 6.88, priceToNav: 0.95, dividendYield12m: 0.101,
+    dividendYield1m: 0.0084, monthlyReturn: 0.012,
+    totalInvestors: 152340, sharesOutstanding: 51234567,
+    equity: 352500000, totalAssets: 412425000,
+    segmentType: 'fof', segmentoAtuacao: 'Multicategoria',
+    tipoGestao: 'Ativa', mandate: 'Renda',
+    name: 'Capitânia Securities II FII',
+  },
+  HGLG11: {
+    symbol: 'HGLG11', asOfDate: '2026-11-30', price: 160.2,
+    navPerShare: 168.42, priceToNav: 0.5, dividendYield12m: 0.5,
+    dividendYield1m: 0.006, monthlyReturn: 0.01,
+    totalInvestors: 450000, sharesOutstanding: 23232323,
+    equity: 3900000000, totalAssets: 4200000000,
+    segmentType: 'tijolo', segmentoAtuacao: 'Logística',
+    tipoGestao: 'Ativa', mandate: 'Renda',
+    name: 'CSHG Logística FII',
+  },
 };
 
 function startMockBrapi() {
@@ -308,6 +412,10 @@ function startMockBrapi() {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(obj));
       };
+      if (u.pathname.endsWith('/v2/fii/indicators')) {
+        const fx = MOCK_FII_INDICATORS[u.searchParams.get('symbols')];
+        return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
+      }
       if (u.pathname.endsWith('/v2/fii/properties')) {
         const fx = MOCK_FII_PROPERTIES[u.searchParams.get('symbols')];
         return sendJson(fx ? { fiis: [fx] } : { fiis: [] });
@@ -359,6 +467,11 @@ async function waitReady(port) {
 
 /* --------------------------------- asserções ------------------------------- */
 
+// O Intl do Node separa "R$" do valor com espaço NÃO-quebrável (U+00A0)
+// nas strings de moeda — as comparações de display usam ele de forma
+// explícita para não depender de caractere invisível no fonte.
+const NBSP = '\u00A0';
+
 let passed = 0;
 let failed = 0;
 function check(name, cond, extra) {
@@ -402,6 +515,7 @@ async function getJson(port, route, deviceId) {
     check('HTTP 200', petr.status === 200, petr.status);
     check('plan = free', petr.body.plan === 'free', petr.body.plan);
     check('símbolo exato', petr.body.symbol === 'PETR4', petr.body.symbol);
+    check('preço com 2 casas decimais (fmtPrice): R$ 38,50', petr.body.priceDisplay === `R$${NBSP}38,50`, petr.body.priceDisplay);
     check('tasting = true', petr.body.tasting === true, petr.body.tasting);
     check('locked = null na degustação', petr.body.locked === null, petr.body.locked);
     check('nota presente com justificativa curta', typeof petr.body.score.score === 'number' && typeof petr.body.score.summary === 'string' && petr.body.score.summary.length > 0);
@@ -565,6 +679,50 @@ async function getJson(port, route, deviceId) {
     check('free parcial: tasting = false', free.tasting === false, free.tasting);
     check('free: payload original NÃO foi mutado', fullPayload.score.whatMoves !== null && fullPayload.fiiPanel.vacancy.display === '5,00%');
     check('free: listas cortadas (2/2/1)', free.score.pros.length === 2 && free.score.cons.length === 2 && free.score.warnings.length === 1);
+
+    console.log('\n[19] CPTS11 — FII sem NENHUM campo de fundo na cotação (defeito corrigido)');
+    const cp = await getJson(appPort, '/api/analyze?ticker=CPTS11', 'teste-cpts11');
+    const cpInd = (key) => cp.body.indicators.find((i) => i.key === key);
+    check('HTTP 200', cp.status === 200, cp.status);
+    check('classificado como FII (isFii = true)', cp.body.isFii === true, cp.body.isFii);
+    check('setor da cotação: "Fundos Imobiliários"', cp.body.sector === 'Fundos Imobiliários', cp.body.sector);
+    check('degustação completa (tasting = true)', cp.body.tasting === true, cp.body.tasting);
+    check('preço com centavos: R$ 6,54 (não "R$ 7")', cp.body.priceDisplay === `R$${NBSP}6,54`, cp.body.priceDisplay);
+    check('nota EXIBIDA (não é "Dados insuficientes")', typeof cp.body.score.score === 'number' && cp.body.score.label !== 'Dados insuficientes', cp.body.score && { score: cp.body.score.score, label: cp.body.score.label });
+    const cpKeys = cp.body.score.criteria.map((c) => c.key);
+    check('critérios da nota são os de FII (pvp/dy/leverage/liquidity)', ['pvp', 'dy', 'leverage', 'liquidity'].every((k) => cpKeys.includes(k)), cpKeys);
+    check('nenhum critério de AÇÃO na nota (pl/roe/margin/debt)', !cpKeys.some((k) => ['pl', 'roe', 'margin', 'debt'].includes(k)), cpKeys);
+    check('cobertura 4 de 5 (vacância de FoF falta legitimamente)', cp.body.score.criteriaCount === 4 && cp.body.score.criteriaTotal === 5, { count: cp.body.score.criteriaCount, total: cp.body.score.criteriaTotal });
+    check('DY: o oficial da rota v2 (10,10%) vence a estimativa dos dividendos (7,34%)', cpInd('dy') && cpInd('dy').display === '10,10%', cpInd('dy'));
+    check('P/VP presente: 0,95', cpInd('pvp') && cpInd('pvp').display === '0,95', cpInd('pvp'));
+    check('valor patrimonial por cota (rota v2): R$ 6,88', cpInd('navPerShare') && cpInd('navPerShare').display === `R$${NBSP}6,88`, cpInd('navPerShare'));
+    check('alavancagem derivada de ativo/patrimônio (rota v2): 17,00%', cpInd('leverage') && cpInd('leverage').display === '17,00%', cpInd('leverage'));
+    check('liquidez (cotação): R$ 7.510.000', cpInd('liquidity') && cpInd('liquidity').display === `R$${NBSP}7.510.000`, cpInd('liquidity'));
+    check('patrimônio líquido (rota v2): R$ 352.500.000', cpInd('equity') && cpInd('equity').display === `R$${NBSP}352.500.000`, cpInd('equity'));
+    check('cotistas (rota v2): 152.340', cpInd('totalInvestors') && cpInd('totalInvestors').display === '152.340', cpInd('totalInvestors'));
+    check('consistência dos rendimentos: 12 pagamentos em 12 meses', cpInd('consistency') && cpInd('consistency').display === '12 pagamentos em 12 meses', cpInd('consistency'));
+    check('fiiPanel presente e completo (não é { locked })', cp.body.fiiPanel && !cp.body.fiiPanel.locked && typeof cp.body.fiiPanel.fundType === 'object', cp.body.fiiPanel);
+    check('tipo de fundo (rota v2): "Fundo de fundos — Multicategoria"', cp.body.fiiPanel.fundType.display === 'Fundo de fundos — Multicategoria', cp.body.fiiPanel.fundType);
+    check('nº de ativos vem do totalItems da carteira: 108', cp.body.fiiPanel.assetsCount.display === '108', cp.body.fiiPanel.assetsCount);
+    check('vacância do FoF: display null (não informado — nunca zero)', cp.body.fiiPanel.vacancy.display === null, cp.body.fiiPanel.vacancy);
+    check('fiiPortfolio presente', cp.body.fiiPortfolio !== null && typeof cp.body.fiiPortfolio === 'object', cp.body.fiiPortfolio === null ? null : 'presente');
+    check('carteira: totalItems = 108', cp.body.fiiPortfolio && cp.body.fiiPortfolio.totalItems === 108, cp.body.fiiPortfolio && cp.body.fiiPortfolio.totalItems);
+    const cpAllocFii = cp.body.fiiPortfolio && cp.body.fiiPortfolio.allocations.find((a) => a.assetClass === 'fii');
+    const cpAllocCri = cp.body.fiiPortfolio && cp.body.fiiPortfolio.allocations.find((a) => a.assetClass === 'cri');
+    check('carteira: alocações 76,16% em FIIs e 23,83% em CRIs', cpAllocFii && cpAllocFii.pctDisplay === '76,16%' && cpAllocCri && cpAllocCri.pctDisplay === '23,83%', cp.body.fiiPortfolio && cp.body.fiiPortfolio.allocations);
+    check('carteira: fundos investidos listados (2)', cp.body.fiiPortfolio && cp.body.fiiPortfolio.fundHoldings.length === 2, cp.body.fiiPortfolio && cp.body.fiiPortfolio.fundHoldings.length);
+
+    console.log('\n[20] HGLG11 — a cotação continua a fonte primária (comportamento não muda)');
+    const hg = await getJson(appPort, '/api/analyze?ticker=HGLG11', 'teste-primazia');
+    const hgInd = (key) => hg.body.indicators.find((i) => i.key === key);
+    check('HTTP 200 e FII', hg.status === 200 && hg.body.isFii === true, { status: hg.status, isFii: hg.body.isFii });
+    check('P/VP continua o da COTAÇÃO (0,95), não o da rota v2 (0,50)', hgInd('pvp') && hgInd('pvp').display === '0,95', hgInd('pvp'));
+    check('DY continua o da COTAÇÃO (7,50%), não o da rota v2 (50,00%)', hgInd('dy') && hgInd('dy').display === '7,50%', hgInd('dy'));
+    check('alavancagem continua a da COTAÇÃO (8,00%)', hgInd('leverage') && hgInd('leverage').display === '8,00%', hgInd('leverage'));
+    check('tipo de fundo continua o da COTAÇÃO ("Tijolo — Logística")', hg.body.fiiPanel.fundType.display === 'Tijolo — Logística', hg.body.fiiPanel.fundType);
+    check('nº de ativos continua o da COTAÇÃO (25), não o totalItems da carteira (5)', hg.body.fiiPanel.assetsCount.display === '25', hg.body.fiiPanel.assetsCount);
+    check('rota v2 preenche só o que faltava (valor patrimonial: R$ 168,42)', hgInd('navPerShare') && hgInd('navPerShare').display === `R$${NBSP}168,42`, hgInd('navPerShare'));
+    check('rota v2 preenche cotistas (450.000)', hgInd('totalInvestors') && hgInd('totalInvestors').display === '450.000', hgInd('totalInvestors'));
   } finally {
     child.kill();
   }
