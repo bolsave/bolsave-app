@@ -59,6 +59,27 @@ Melhorias de qualidade/informação já incluídas neste pacote:
   emissor e valor (papel) e fundos investidos (FoF), sempre com a data
   de referência do informe. Faz parte do painel completo: no gratuito
   parcial, o bloco nem é enviado.
+- **Página institucional (vitrine):** a raiz `/` serve uma página
+  estática leve com a logomarca v3, o slogan, o que o app faz, como
+  funciona o plano gratuito, o **preço de fundador em destaque**
+  (R$ 9,90/mês para os 500 primeiros, com a observação de que a
+  contagem é por assinaturas iniciadas), o aviso educacional, o contato
+  e o link da política de privacidade. O botão **"Abrir o app"** leva
+  para **`/app`**, onde roda o aplicativo; o botão da Play Store fica
+  em estado **"Em breve"** enquanto o app não é publicado (sem link).
+  É a página para divulgar no Instagram/WhatsApp.
+
+---
+
+## Rotas públicas do site
+
+| Rota | O que serve |
+|---|---|
+| `/` | Página institucional (vitrine) — `public/index.html` + `landing.css` |
+| `/app` | O aplicativo — `public/app.html` + `app.js` + `style.css` |
+| `/privacidade.html` | Política de privacidade (linkada do rodapé das duas páginas) |
+| `/manifest.webmanifest` | Manifesto PWA com `start_url` e `scope` em `/app` |
+| `/api/*` | API de análises, uso, config e assinatura (ver `server.js`) |
 
 ---
 
@@ -74,10 +95,13 @@ bolsave-deploy/
 │   ├── gating.js        # Recorte free × Premium (e exceção da degustação) aplicado no servidor
 │   └── subscription.js  # Assinaturas — integração Google Play Billing (stub marcado)
 ├── public/
-│   ├── index.html       # Front-end (busca, resultado, ajuda, paywall)
+│   ├── index.html       # Página INSTITUCIONAL (vitrine servida em /)
+│   ├── landing.css      # Estilos da página institucional
+│   ├── app.html         # O APLICATIVO (busca, resultado, ajuda, paywall) — servido em /app
 │   ├── app.js
 │   ├── style.css
-│   ├── manifest.webmanifest   # Manifesto PWA (necessário para o TWA)
+│   ├── privacidade.html # Política de privacidade — servida em /privacidade.html
+│   ├── manifest.webmanifest   # Manifesto PWA (start_url/scope em /app; necessário para o TWA)
 │   └── icon-192.png / icon-512.png / icon-1024.png   # Logomarca v3 (olho com íris)
 ├── test/
 │   └── run-tests.js     # Suíte automatizada (brapi simulada) — npm test
@@ -347,7 +371,7 @@ painel da hospedagem, sem arquivo `.env`).
 cd bolsave-deploy
 cp .env.example .env   # preencha BRAPI_TOKEN
 node --env-file=.env server.js
-# abra http://localhost:3000
+# abra http://localhost:3000 (página institucional) — o app fica em http://localhost:3000/app
 ```
 
 ---
@@ -416,7 +440,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 117 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 137 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -431,8 +455,12 @@ Com o servidor rodando localmente:
 > degustação para tijolo e papel, referência do informe, percentual
 > null em classe sem valor, `fiiPortfolio = null` no parcial, fundo
 > sem detalhe sem quebrar a análise, símbolo divergente ignorado e
-> fallback da lista de imóveis para a carteira). Passou integralmente
-> em 2026-12-21.
+> fallback da lista de imóveis para a carteira) e as **rotas públicas**
+> (`/` serve a página institucional — slogan, preço de fundador com a
+> contagem por assinaturas iniciadas, botão para `/app`, Play Store em
+> "Em breve", aviso educacional, contato e link da privacidade —,
+> `/app` serve o aplicativo e o manifest aponta `start_url`/`scope`
+> para `/app`). Passou integralmente em 2026-12-21.
 
 ---
 
@@ -467,8 +495,10 @@ Opções:
 3. Configure o Nginx como proxy reverso para `127.0.0.1:3000` no seu
    domínio e emita o certificado HTTPS com **Let's Encrypt (certbot)**.
 
-> Em qualquer opção: confira se `https://SEU-DOMINIO/api/usage` responde e
-> se a busca de um ativo funciona antes de gerar o app Android.
+> Em qualquer opção: confira se `https://SEU-DOMINIO/api/usage` responde,
+> se `https://SEU-DOMINIO/` mostra a página institucional e se a busca
+> de um ativo funciona em `https://SEU-DOMINIO/app` antes de gerar o
+> app Android.
 
 ---
 
@@ -483,6 +513,16 @@ bubblewrap init --manifest https://SEU-DOMINIO/manifest.webmanifest
 # ícone a partir de public/icon-512.png
 bubblewrap build
 ```
+
+> **ATENÇÃO — a URL do app agora é `/app`:** desde a página
+> institucional, a raiz `/` é a vitrine e o APLICATIVO roda em
+> **`https://SEU-DOMINIO/app`**. O `manifest.webmanifest` já declara
+> `start_url: "/app"` e `scope: "/app"`, então o `bubblewrap init` com
+> a URL do manifest acima continua correto — o TWA gerado abre direto
+> no aplicativo, sem passar pela vitrine. Se a ferramenta pedir a URL
+> do site/app em algum passo, informe **`https://SEU-DOMINIO/app`**,
+> nunca a raiz. A página institucional continua acessível no navegador
+> comum, fora do app instalado.
 
 Isso gera o **APK/AAB** para enviar ao Google Play Console. Pontos de
 atenção:

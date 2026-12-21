@@ -4,6 +4,9 @@
  * Bolsavê — servidor.
  *
  * - Serve o front-end estático de ./public
+ * - GET  /                           -> página institucional (public/index.html)
+ * - GET  /app                        -> o aplicativo (public/app.html + app.js)
+ * - GET  /privacidade.html           -> política de privacidade
  * - GET  /api/analyze?ticker=PETR4   -> análise fundamentalista (brapi via servidor)
  * - GET  /api/compare?a=PETR4&b=VALE3 -> comparador de 2 ativos (SÓ Premium)
  * - GET  /api/usage                  -> uso do plano gratuito do dispositivo
@@ -420,7 +423,15 @@ const MIME = {
 };
 
 function serveStatic(req, res, urlPath) {
-  let filePath = path.join(PUBLIC_DIR, urlPath === '/' ? 'index.html' : urlPath);
+  // Rotas das páginas: '/' é a INSTITUCIONAL (vitrine) e '/app' é o
+  // APLICATIVO. O manifest PWA aponta start_url/scope para /app, então o
+  // app instalado (TWA) abre direto no aplicativo; quem chega pelo
+  // Instagram/WhatsApp cai na vitrine e entra pelo botão "Abrir o app".
+  const pageFile =
+    urlPath === '/' ? 'index.html'
+    : urlPath === '/app' || urlPath === '/app/' ? 'app.html'
+    : urlPath;
+  let filePath = path.join(PUBLIC_DIR, pageFile);
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403);
     return res.end('Forbidden');
