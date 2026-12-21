@@ -40,8 +40,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { scoreStock, scoreFii, fmtNum, fmtPct, fmtMoney, isNum } = require('./lib/score');
-const { fetchFiiPortfolio } = require('./lib/fii-detail');
+const { scoreStock, scoreFii, fmtNum, fmtPct, fmtMoney, fmtPrice, isNum } = require('./lib/score');
+const { fetchFiiPortfolio, fetchFiiIndicators } = require('./lib/fii-detail');
 const usage = require('./lib/usage');
 const subscription = require('./lib/subscription');
 const { applyPlanGating } = require('./lib/gating');
@@ -72,20 +72,35 @@ const ADS_SLOTS = {
 
 /* --------------------------------- cache -------------------------------- */
 
-const cache = new Map(); // ticker -> { at, payload }
+/*
+ * VERSIONAMENTO do cache: a chave leva um namespace com versão
+ * (ANALYSIS_CACHE_NS). Ao subir uma correção que muda o FORMATO ou a
+ * CLASSIFICAÇÃO do payload (ex.: a correção de 2026-12-21 que passou a
+ * classificar o CPTS11 como FII), incremente a versão — os payloads
+ * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
+ * sem esperar o TTL de 20 minutos expirar.
+ */
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v2';
+
+const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
+
+function cacheKey(ticker) {
+  return `${ANALYSIS_CACHE_NS}:${ticker}`;
+}
 
 function cacheGet(ticker) {
-  const hit = cache.get(ticker);
+  const key = cacheKey(ticker);
+  const hit = cache.get(key);
   if (!hit) return null;
   if (Date.now() - hit.at > CACHE_TTL_MS) {
-    cache.delete(ticker);
+    cache.delete(key);
     return null;
   }
   return hit.payload;
 }
 
 function cacheSet(ticker, payload) {
-  cache.set(ticker, { at: Date.now(), payload });
+  cache.set(cacheKey(ticker), { at: Date.now(), payload });
 }
 
 /* ------------------------------ erros tipados ---------------------------- */
@@ -186,14 +201,29 @@ function normalize(ticker, r) {
   let debtToEquity = pickNum(fin.debtToEquity, ks.debtToEquity);
   if (isNum(debtToEquity) && debtToEquity > 10) debtToEquity = debtToEquity / 100;
 
-  // Dividend yield anual estimado a partir dos dividendos pagos (12 meses).
+  // Dividend yield: primeiro os campos diretos da cotação. Sem eles,
+  // estimamos a partir dos dividendos pagos nos últimos 12 meses —
+  // estimativa marcada com dyFromDividends, porque o indicador OFICIAL
+  // da rota v2 de FIIs (dividendYield12m) tem prioridade sobre ela na
+  // mesclagem de analyze() (mas NUNCA sobre o campo direto da cotação).
   let dy = toPct(pickNum(ks.dividendYield, fin.dividendYield, r.dividendYield));
-  if (!isNum(dy) && Array.isArray(r.dividendsData && r.dividendsData.cashDividends)) {
+  let dyFromDividends = false;
+  // Consistência dos rendimentos (informativa, não entra na nota):
+  // quantos pagamentos o ativo fez nos últimos 12 meses.
+  let consistencyPayments = null;
+  if (Array.isArray(r.dividendsData && r.dividendsData.cashDividends)) {
     const oneYearAgo = Date.now() - 365 * 24 * 3600 * 1000;
-    const total = r.dividendsData.cashDividends
-      .filter((d) => new Date(d.paymentDate || d.approvedOn).getTime() > oneYearAgo)
-      .reduce((sum, d) => sum + (Number(d.rate) || 0), 0);
-    if (total > 0 && isNum(price) && price > 0) dy = (total / price) * 100;
+    const recent = r.dividendsData.cashDividends.filter(
+      (d) => new Date(d.paymentDate || d.approvedOn).getTime() > oneYearAgo
+    );
+    if (recent.length > 0) consistencyPayments = recent.length;
+    if (!isNum(dy)) {
+      const total = recent.reduce((sum, d) => sum + (Number(d.rate) || 0), 0);
+      if (total > 0 && isNum(price) && price > 0) {
+        dy = (total / price) * 100;
+        dyFromDividends = true;
+      }
+    }
   }
 
   const indicators = {
@@ -210,9 +240,20 @@ function normalize(ticker, r) {
     liquidity: pickNum(r.averageDailyVolume10Day, r.averageDailyVolume3Month, deepFind(r, ['liquidity', 'averageDailyLiquidity'])),
     fundType: deepFindStr(r, ['fundType', 'fundCategory', 'segment']),
     assetsCount: pickNum(deepFind(r, ['assetsCount', 'numberOfAssets', 'propertiesCount'])),
+    // Preenchidos depois, na mesclagem com a rota v2 de indicadores de
+    // FII (analyze): a cotação não traz estes campos.
+    navPerShare: null,
+    equity: null,
+    totalInvestors: null,
+    consistencyPayments,
   };
 
-  // É FII apenas se a fonte entregar algum dado próprio de fundo.
+  // Classificação de FII — ETAPA 1 (só a cotação): é FII se a cotação
+  // entregar algum dado próprio de fundo. ISTO NÃO BASTA: há FIIs cuja
+  // cotação não traz NENHUM desses campos (caso real: CPTS11, fundo de
+  // fundos — os dados dele vivem nas rotas v2). A ETAPA 2, em
+  // analyze(), usa o sinal do setor ("Fundos Imobiliários") e a
+  // confirmação/indicadores da rota /v2/fii/indicators.
   const isFii =
     indicators.fundType != null ||
     isNum(indicators.vacancy) ||
@@ -222,7 +263,7 @@ function normalize(ticker, r) {
   // Fonte/data dos dados do fundo (relatório gerencial), quando a fonte dá.
   const fundSource = isFii ? fundSourceText(r) : null;
 
-  return { price, changePercent, name, sector, description, indicators, isFii, fundSource };
+  return { price, changePercent, name, sector, description, indicators, isFii, fundSource, dyFromDividends };
 }
 
 function deepFindStr(obj, keys, depth = 0) {
@@ -296,6 +337,64 @@ function fundSourceText(raw) {
   return label ? `brapi.dev · ${label}` : 'brapi.dev';
 }
 
+/* --------------------- classificação/mesclagem de FII -------------------- */
+
+const FII_SEGMENT_LABELS = {
+  tijolo: 'Tijolo',
+  papel: 'Papel',
+  fof: 'Fundo de fundos',
+  hibrido: 'Híbrido',
+  'híbrido': 'Híbrido',
+};
+
+/** Rótulo do tipo de fundo a partir da rota v2 (segmentType + atuação). */
+function fiiTypeFromIndicators(fiiInd) {
+  if (!fiiInd.segmentType) return null;
+  const label = FII_SEGMENT_LABELS[fiiInd.segmentType.trim().toLowerCase()] || fiiInd.segmentType.trim();
+  if (fiiInd.segmentArea && !label.toLowerCase().includes(fiiInd.segmentArea.toLowerCase())) {
+    return `${label} — ${fiiInd.segmentArea}`;
+  }
+  return label;
+}
+
+/**
+ * Mescla os indicadores da rota /v2/fii/indicators no conjunto vindo da
+ * cotação, SEM duplicar e SEM sobrescrever o que a cotação já trouxe —
+ * a cotação continua a fonte primária, então os fundos que já eram
+ * classificados e pontuados pela cotação não mudam de comportamento.
+ * Única exceção: o dividend yield ESTIMADO a partir dos dividendos
+ * pagos (dyFromDividends) perde para o dividendYield12m oficial da
+ * rota v2. O que nem assim vier continua null ("não informado pela
+ * fonte") — ex.: a vacância de um fundo de fundos pode legitimamente
+ * faltar; a cobertura e o teto da nota tratam disso.
+ */
+function mergeFiiIndicators(ind, fiiInd, dyFromDividends) {
+  if (!isNum(ind.pvp) && isNum(fiiInd.pvp)) ind.pvp = fiiInd.pvp;
+  if (isNum(fiiInd.dy) && (!isNum(ind.dy) || dyFromDividends)) ind.dy = fiiInd.dy;
+  if (!isNum(ind.leverage) && isNum(fiiInd.totalAssets) && isNum(fiiInd.equity) && fiiInd.equity > 0) {
+    // Alavancagem derivada da identidade contábil (ativo total =
+    // patrimônio + obrigações): alavancagem = (ativo/patrimônio) − 1,
+    // em %. Ativo menor que o patrimônio seria dado inconsistente da
+    // fonte — tratamos como ausente, nunca como número.
+    const levPct = (fiiInd.totalAssets / fiiInd.equity - 1) * 100;
+    if (levPct >= 0) ind.leverage = levPct;
+  }
+  if (!ind.fundType) ind.fundType = fiiTypeFromIndicators(fiiInd);
+  if (!isNum(ind.navPerShare)) ind.navPerShare = fiiInd.navPerShare;
+  if (!isNum(ind.equity)) ind.equity = fiiInd.equity;
+  if (!isNum(ind.totalInvestors)) ind.totalInvestors = fiiInd.totalInvestors;
+}
+
+function fmtInt(v) {
+  return Math.round(v).toLocaleString('pt-BR');
+}
+
+/** Consistência dos rendimentos: "12 pagamentos em 12 meses" (ou null). */
+function consistencyDisplay(payments) {
+  if (!isNum(payments) || payments <= 0) return null;
+  return payments === 1 ? '1 pagamento em 12 meses' : `${payments} pagamentos em 12 meses`;
+}
+
 /* ------------------------------- análise --------------------------------- */
 
 async function analyze(ticker) {
@@ -316,7 +415,67 @@ async function analyze(ticker) {
   }
 
   const n = normalize(ticker, raw);
-  const ind = n.indicators;
+  const ind = { ...n.indicators };
+  let isFii = n.isFii;
+  let fundSource = n.fundSource;
+
+  // ---- Classificação de FII, ETAPA 2 (rotas v2) + mesclagem ----
+  // A etapa 1 (normalize) só enxerga a cotação. Quando ela já classifica
+  // como FII OU o setor da cotação é "Fundos Imobiliários", consultamos
+  // a rota /v2/fii/indicators: se ela devolver o fundo (símbolo exato —
+  // a trava anti-bug vale lá também), o ativo É um FII, e os indicadores
+  // próprios que a cotação não trouxe são preenchidos a partir dela.
+  // Sem esta etapa, um fundo de fundos como o CPTS11 (cuja cotação não
+  // traz NENHUM campo de fundo) era tratado como AÇÃO: nota calculada
+  // com os critérios errados (cobertura baixa → nota suprimida), sem
+  // painel do fundo e sem a carteira detalhada.
+  const sectorSaysFii =
+    typeof n.sector === 'string' && /fundos imobili[aá]rios/i.test(n.sector);
+  if (isFii || sectorSaysFii) {
+    const fiiInd = await fetchFiiIndicators(ticker, {
+      baseUrl: BRAPI_BASE_URL,
+      token: BRAPI_TOKEN,
+    });
+    if (fiiInd) {
+      isFii = true;
+      if (!fundSource) fundSource = fundSourceText(raw);
+      // Fonte dos dados v2: sem data de relatório na cotação, usamos a
+      // data de referência dos indicadores quando ela vem como
+      // AAAA-MM... — sem inventar formato que a fonte não entregou.
+      if (fundSource === 'brapi.dev' && fiiInd.asOfDate) {
+        const ym = fiiInd.asOfDate.match(/^(\d{4})-(\d{1,2})/);
+        if (ym) {
+          const month = parseInt(ym[2], 10);
+          if (month >= 1 && month <= 12) {
+            fundSource = `brapi.dev · dados de ${MONTHS_SHORT[month - 1]}/${ym[1]}`;
+          }
+        }
+      }
+      mergeFiiIndicators(ind, fiiInd, n.dyFromDividends);
+    }
+  }
+
+  // Carteira detalhada (informe trimestral da CVM) — buscada ANTES de
+  // montar o payload porque ela também preenche dois indicadores do
+  // painel quando a cotação não os traz: o nº de ativos
+  // (summary.totalItems da carteira) e a vacância consolidada do fundo
+  // (summary da rota de imóveis). Nunca lança: falha vira null e a
+  // análise principal segue intacta.
+  let fiiPortfolio = null;
+  if (isFii) {
+    fiiPortfolio = await fetchFiiPortfolio(ticker, {
+      baseUrl: BRAPI_BASE_URL,
+      token: BRAPI_TOKEN,
+    });
+    if (fiiPortfolio) {
+      if (!isNum(ind.assetsCount) && isNum(fiiPortfolio.totalItems)) {
+        ind.assetsCount = fiiPortfolio.totalItems;
+      }
+      if (!isNum(ind.vacancy) && isNum(fiiPortfolio.summaryVacancy)) {
+        ind.vacancy = fiiPortfolio.summaryVacancy;
+      }
+    }
+  }
 
   const indicatorList = [];
   const addInd = (key, label, display, source) => {
@@ -329,15 +488,19 @@ async function analyze(ticker) {
     }
   };
 
-  if (n.isFii) {
+  if (isFii) {
     addInd('pvp', 'P/VP', isNum(ind.pvp) ? fmtNum(ind.pvp) : null);
     addInd('dy', 'Dividend Yield', isNum(ind.dy) ? fmtPct(ind.dy) : null);
-    addInd('vacancy', 'Vacância', isNum(ind.vacancy) ? fmtPct(ind.vacancy) : null, n.fundSource);
-    addInd('defaultRate', 'Inadimplência', isNum(ind.defaultRate) ? fmtPct(ind.defaultRate) : null, n.fundSource);
-    addInd('leverage', 'Alavancagem', isNum(ind.leverage) ? fmtPct(ind.leverage) : null, n.fundSource);
+    addInd('navPerShare', 'Valor patrimonial por cota', isNum(ind.navPerShare) ? fmtPrice(ind.navPerShare) : null, fundSource);
+    addInd('vacancy', 'Vacância', isNum(ind.vacancy) ? fmtPct(ind.vacancy) : null, fundSource);
+    addInd('defaultRate', 'Inadimplência', isNum(ind.defaultRate) ? fmtPct(ind.defaultRate) : null, fundSource);
+    addInd('leverage', 'Alavancagem', isNum(ind.leverage) ? fmtPct(ind.leverage) : null, fundSource);
     addInd('liquidity', 'Liquidez (vol. médio/dia)', isNum(ind.liquidity) ? fmtMoney(ind.liquidity) : null);
-    addInd('assetsCount', 'Ativos na carteira', isNum(ind.assetsCount) ? String(Math.round(ind.assetsCount)) : null, n.fundSource);
-    addInd('fundType', 'Tipo de fundo', ind.fundType || null, n.fundSource);
+    addInd('equity', 'Patrimônio líquido', isNum(ind.equity) ? fmtMoney(ind.equity) : null, fundSource);
+    addInd('totalInvestors', 'Cotistas', isNum(ind.totalInvestors) ? fmtInt(ind.totalInvestors) : null, fundSource);
+    addInd('consistency', 'Consistência dos rendimentos', consistencyDisplay(ind.consistencyPayments));
+    addInd('assetsCount', 'Ativos na carteira', isNum(ind.assetsCount) ? String(Math.round(ind.assetsCount)) : null, fundSource);
+    addInd('fundType', 'Tipo de fundo', ind.fundType || null, fundSource);
   } else {
     addInd('pl', 'P/L', isNum(ind.pl) ? fmtNum(ind.pl) : null);
     addInd('roe', 'ROE', isNum(ind.roe) ? fmtPct(ind.roe) : null);
@@ -347,31 +510,38 @@ async function analyze(ticker) {
     addInd('debt', 'Dívida / PL', isNum(ind.debtToEquity) ? `${fmtNum(ind.debtToEquity)}x` : null);
   }
 
-  const scoring = n.isFii ? scoreFii(ind) : scoreStock(ind);
+  const scoring = isFii ? scoreFii(ind) : scoreStock(ind);
 
   const payload = {
     symbol: ticker,
     name: n.name,
     sector: n.sector,
     description: n.description,
-    isFii: n.isFii,
+    isFii,
     price: n.price,
-    priceDisplay: fmtMoney(n.price),
+    // Preço de cotação SEMPRE com centavos (fmtPrice, 2 casas) — o
+    // fmtMoney arredondado é só para valores grandes (patrimônio,
+    // liquidez, carteira), nunca para o preço da cota.
+    priceDisplay: fmtPrice(n.price),
     changePercent: n.changePercent,
     indicators: indicatorList,
     // Painel do FII: cada campo é { display, source } — display null quando
     // a fonte NÃO informou o dado (o front mostra "não informado pela
     // fonte"; ausência nunca vira zero). source traz a fonte e, quando a
     // fonte fornece, a data do relatório gerencial.
-    fiiPanel: n.isFii
+    fiiPanel: isFii
       ? {
-          fundType: { display: ind.fundType || null, source: n.fundSource },
-          vacancy: { display: isNum(ind.vacancy) ? fmtPct(ind.vacancy) : null, source: n.fundSource },
-          defaultRate: { display: isNum(ind.defaultRate) ? fmtPct(ind.defaultRate) : null, source: n.fundSource },
-          assetsCount: { display: isNum(ind.assetsCount) ? String(Math.round(ind.assetsCount)) : null, source: n.fundSource },
+          fundType: { display: ind.fundType || null, source: fundSource },
+          vacancy: { display: isNum(ind.vacancy) ? fmtPct(ind.vacancy) : null, source: fundSource },
+          defaultRate: { display: isNum(ind.defaultRate) ? fmtPct(ind.defaultRate) : null, source: fundSource },
+          assetsCount: { display: isNum(ind.assetsCount) ? String(Math.round(ind.assetsCount)) : null, source: fundSource },
           pvp: { display: isNum(ind.pvp) ? fmtNum(ind.pvp) : null, source: null },
           dy: { display: isNum(ind.dy) ? fmtPct(ind.dy) : null, source: null },
-          leverage: { display: isNum(ind.leverage) ? fmtPct(ind.leverage) : null, source: n.fundSource },
+          navPerShare: { display: isNum(ind.navPerShare) ? fmtPrice(ind.navPerShare) : null, source: fundSource },
+          equity: { display: isNum(ind.equity) ? fmtMoney(ind.equity) : null, source: fundSource },
+          totalInvestors: { display: isNum(ind.totalInvestors) ? fmtInt(ind.totalInvestors) : null, source: fundSource },
+          consistency: { display: consistencyDisplay(ind.consistencyPayments), source: null },
+          leverage: { display: isNum(ind.leverage) ? fmtPct(ind.leverage) : null, source: fundSource },
           liquidity: { display: isNum(ind.liquidity) ? fmtMoney(ind.liquidity) : null, source: null },
         }
       : null,
@@ -381,20 +551,11 @@ async function analyze(ticker) {
     // cache junto da análise integral e lib/gating.js o remove (null)
     // nas respostas parciais do gratuito. null também quando a fonte
     // não entrega o detalhe deste fundo — a análise segue sem ele.
-    fiiPortfolio: null,
+    fiiPortfolio,
     score: scoring,
     cached: false,
     fetchedAt: new Date().toISOString(),
   };
-
-  if (n.isFii) {
-    // Nunca lança: qualquer problema nas rotas de detalhe vira null e a
-    // análise principal segue intacta.
-    payload.fiiPortfolio = await fetchFiiPortfolio(ticker, {
-      baseUrl: BRAPI_BASE_URL,
-      token: BRAPI_TOKEN,
-    });
-  }
 
   cacheSet(ticker, payload);
   return payload;

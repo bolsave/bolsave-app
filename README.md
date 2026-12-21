@@ -90,7 +90,7 @@ bolsave-deploy/
 ├── server.js            # Servidor Node (node:http, sem dependências) + API
 ├── lib/
 │   ├── score.js         # Motor da nota fundamentalista (ações e FIIs)
-│   ├── fii-detail.js    # Carteira detalhada de FIIs (rotas v2 da brapi: imóveis + composição CVM)
+│   ├── fii-detail.js    # FIIs nas rotas v2 da brapi: indicadores, imóveis + composição CVM
 │   ├── usage.js         # Contador freemium (5/dia por dispositivo) + registro da degustação diária
 │   ├── gating.js        # Recorte free × Premium (e exceção da degustação) aplicado no servidor
 │   └── subscription.js  # Assinaturas — integração Google Play Billing (stub marcado)
@@ -129,6 +129,31 @@ dependências npm — é só `node server.js`.
   `symbol_mismatch` e nada é exibido. Sem chave configurada, responde
   `server_not_configured` com aviso claro. **Nunca** exibimos dados de
   outro ativo no lugar do pedido.
+- **Classificação de FII em duas etapas (correção de 2026-12-21):** a
+  cotação classifica na etapa 1 (algum campo próprio de fundo:
+  tipo/vacância/inadimplência/nº de ativos). Há FIIs cuja cotação não
+  traz NENHUM desses campos — caso real: **CPTS11** (fundo de fundos),
+  que só se denuncia pelo setor "Fundos Imobiliários" e era tratado
+  como ação (nota com critérios errados, suprimida por baixa
+  cobertura, sem painel nem carteira). Na etapa 2, quando a etapa 1
+  diz FII ou o setor é "Fundos Imobiliários", a rota
+  `/v2/fii/indicators` confirma o fundo (com a mesma trava de símbolo
+  exato) e preenche os indicadores que a cotação não trouxe: P/VP,
+  DY de 12 meses, valor patrimonial por cota, patrimônio, cotistas,
+  tipo e a alavancagem derivada de ativo total/patrimônio; o nº de
+  ativos e a vacância consolidada vêm do informe da carteira. A
+  cotação continua a fonte primária — a rota v2 só preenche lacunas
+  (única exceção: o DY oficial de 12 meses vence o DY estimado a
+  partir dos dividendos pagos). O que nem assim vier fica "não
+  informado pela fonte" (ex.: vacância de fundo de fundos), e a
+  cobertura/teto da nota tratam disso. Junto, o cache ganhou
+  namespace versionado (`bolsave-analysis:v2`): ao subir uma correção
+  de formato/classificação, incremente a versão para os payloads
+  antigos serem abandonados na hora, sem esperar o TTL.
+- **Preço sempre com centavos:** o `priceDisplay` usa formato de
+  preço próprio (`fmtPrice`, 2 casas decimais — R$ 6,54, R$ 41,21).
+  O `fmtMoney` arredondado para reais inteiros continua apenas nos
+  valores grandes (patrimônio, liquidez, valores da carteira).
 - **Nota fundamentalista com teto por cobertura:** se a fonte entregar
   menos da metade dos indicadores, a nota **não é exibida** ("dados
   insuficientes"); com cobertura parcial, a nota máxima possível cai na
@@ -143,7 +168,12 @@ dependências npm — é só `node server.js`.
 Ao analisar um FII, o servidor busca também a **composição oficial da
 carteira** que o fundo declara à CVM, em duas rotas da API v2 da brapi
 (plano Pro já assinado — sem custo novo), implementadas em
-`lib/fii-detail.js`:
+`lib/fii-detail.js`. Uma terceira rota do mesmo módulo,
+`GET {BRAPI_BASE_URL}/v2/fii/indicators?symbols=TICKER`, entrega os
+indicadores atuais do fundo (`priceToNav`, `dividendYield12m`,
+`navPerShare`, `equity`, `totalAssets`, `totalInvestors`,
+`segmentType`...) e é a base da **etapa 2 da classificação de FII**
+descrita em "Como o app funciona":
 
 - `GET {BRAPI_BASE_URL}/v2/fii/properties?symbols=TICKER` — imóveis
   físicos do informe trimestral: `name`, `address` (endereço com
@@ -162,8 +192,9 @@ carteira** que o fundo declara à CVM, em duas rotas da API v2 da brapi
 
 O resultado normalizado vai no payload como **`fiiPortfolio`**:
 `{ referenceDate, referenceDisplay, source, totalItems,
-declaredValue, propertiesCount, totalArea, allocations[],
-properties[], financialAssets[], fundHoldings[], lands[], rights[] }`,
+declaredValue, summaryVacancy, propertiesCount, totalArea,
+allocations[], properties[], financialAssets[], fundHoldings[],
+lands[], rights[] }`,
 com valores crus e versões formatadas (`valueDisplay`, `pctDisplay`,
 `areaDisplay`...) lado a lado. Os percentuais das alocações usam como
 base a soma dos valores declarados das classes (confere com o
@@ -440,7 +471,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 137 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 171 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -460,7 +491,13 @@ Com o servidor rodando localmente:
 > contagem por assinaturas iniciadas, botão para `/app`, Play Store em
 > "Em breve", aviso educacional, contato e link da privacidade —,
 > `/app` serve o aplicativo e o manifest aponta `start_url`/`scope`
-> para `/app`). Passou integralmente em 2026-12-21.
+> para `/app`), a **classificação de FII em duas etapas** (a brapi
+> simulada serve também a rota `/v2/fii/indicators`: o CPTS11, cuja
+> cotação não traz nenhum campo de fundo, sai classificado como FII
+> com nota pelos critérios de FII, painel e carteira; e o HGLG11
+> prova que a cotação continua a fonte primária, com a rota v2 só
+> preenchendo lacunas) e o **preço com centavos** (`priceDisplay`
+> com 2 casas decimais). Passou integralmente em 2026-12-21.
 
 ---
 
@@ -574,6 +611,3 @@ atenção:
   sem esse campo, exibimos apenas a fonte, sem inventar data.
 - Histórico de análises do plano pago: a lista de recentes hoje é local
   (aparelho); a versão sincronizada entra junto com contas de usuário.
-
-<!-- trigger: deploy automático habilitado -->
-
