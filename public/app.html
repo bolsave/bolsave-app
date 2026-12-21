@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0B1220" />
+  <meta name="description" content="Bolsavê — análise fundamentalista de ações e FIIs da B3. Antes de investir, veja além." />
+  <title>Bolsavê — Antes de investir, veja além.</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon-512.png" alt="Bolsavê" class="brand-logo" />
+      <div>
+        <h1>Bolsavê</h1>
+        <p class="slogan">Antes de investir, veja além.</p>
+      </div>
+    </div>
+    <div id="usageChip" class="usage-chip" title="Análises gratuitas restantes hoje"></div>
+  </header>
+
+  <main>
+    <section class="search-card">
+      <form id="searchForm">
+        <input id="tickerInput" type="text" placeholder="Digite o código: PETR4, VALE3, HGLG11…"
+               autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" />
+        <button type="submit" id="searchBtn">Analisar</button>
+      </form>
+      <div id="recent" class="recent"></div>
+    </section>
+
+    <section class="search-card compare-card">
+      <h3 class="section-title">Comparar dois ativos <span class="pro-badge">Pro</span></h3>
+      <form id="compareForm">
+        <input id="compareA" type="text" placeholder="PETR4" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" />
+        <span class="compare-x">×</span>
+        <input id="compareB" type="text" placeholder="VALE3" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" />
+        <button type="submit" id="compareBtn">Comparar</button>
+      </form>
+      <p class="compare-note">O comparador é um recurso do <strong>Bolsavê Pro</strong>: no plano gratuito, você pode analisar um ativo por vez.</p>
+    </section>
+    <section id="compareResult" hidden></section>
+
+    <section id="status" class="status" hidden></section>
+    <section id="result" hidden></section>
+  </main>
+
+  <footer class="disclaimer">
+    <p><strong>Conteúdo educacional.</strong> As informações e a nota exibidas aqui são uma
+    avaliação fundamentalista automática, feita a partir de dados públicos da fonte.
+    <strong>Isso não é recomendação de investimento.</strong> A decisão final de investir
+    (ou não) é sempre sua. Consulte um profissional certificado se precisar de orientação personalizada.</p>
+    <p><button class="toggle-btn" id="methodBtn" type="button">Como a nota é calculada</button> · <a href="/privacidade.html">Política de privacidade</a></p>
+  </footer>
+
+  <!-- Metodologia da nota (conteúdo educacional, metodologia aberta) -->
+  <!-- ATENÇÃO: os pesos abaixo espelham lib/score.js — ao mudar um, mude o outro. -->
+  <div id="methodModal" class="modal" hidden>
+    <div class="modal-box method-box">
+      <button class="modal-close" id="methodClose" aria-label="Fechar">×</button>
+      <h3>Como a nota é calculada</h3>
+      <p>A nota do Bolsavê é um <strong>índice educacional</strong> de 0 a 100 que resume
+      indicadores fundamentalistas públicos do ativo. Ela <strong>não é recomendação de
+      compra ou venda</strong>: é uma forma organizada de estudar os números, com a
+      metodologia aberta para você conferir e discordar.</p>
+      <p>Cada indicador vale pontos dentro de uma faixa. Somamos os pontos dos
+      indicadores que a fonte entregou e convertemos para a escala de 0 a 100.</p>
+
+      <h4>Ações — critérios e pesos</h4>
+      <div class="criteria">
+        <table>
+          <thead><tr><th>Critério</th><th>Peso</th><th>O que olhamos</th></tr></thead>
+          <tbody>
+            <tr><td>P/L</td><td>20</td><td>Preço em relação ao lucro: faixas mais baixas valem mais pontos, sem exagero.</td></tr>
+            <tr><td>ROE</td><td>20</td><td>Rentabilidade sobre o patrimônio: quanto maior e consistente, melhor.</td></tr>
+            <tr><td>Dividend Yield</td><td>15</td><td>Rendimentos pagos: faixa saudável vale mais; DY extremo é tratado como risco.</td></tr>
+            <tr><td>P/VP</td><td>15</td><td>Preço em relação ao patrimônio: perto de 1 vale mais; desconto profundo é atenção, não prêmio.</td></tr>
+            <tr><td>Margem líquida</td><td>15</td><td>Quanto da receita vira lucro.</td></tr>
+            <tr><td>Dívida / PL</td><td>15</td><td>Endividamento: quanto menor, mais pontos.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Fundos imobiliários — critérios e pesos</h4>
+      <div class="criteria">
+        <table>
+          <thead><tr><th>Critério</th><th>Peso</th><th>O que olhamos</th></tr></thead>
+          <tbody>
+            <tr><td>P/VP</td><td>25</td><td>Preço em relação ao valor patrimonial do fundo.</td></tr>
+            <tr><td>Dividend Yield</td><td>25</td><td>Rendimentos: faixa típica de FII vale mais; extremo é risco.</td></tr>
+            <tr><td>Vacância</td><td>20</td><td>Imóveis vazios: quanto menor, melhor.</td></tr>
+            <tr><td>Alavancagem</td><td>15</td><td>Dívidas do fundo em relação ao patrimônio.</td></tr>
+            <tr><td>Liquidez</td><td>15</td><td>Quanto o fundo negocia por dia na bolsa.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Regras de honestidade da nota</h4>
+      <p>• Se a fonte entregar <strong>menos da metade</strong> dos indicadores, a nota
+      <strong>não é exibida</strong> ("dados insuficientes").</p>
+      <p>• Com cobertura parcial, a nota tem um <strong>teto</strong>: quanto menos dados,
+      menor a nota máxima possível.</p>
+      <p>• <strong>Dividend Yield extremo</strong> e <strong>P/VP muito baixo</strong> contam como
+      <strong>atenção/risco</strong>, nunca como ponto positivo automático — costumam esconder
+      preço em queda ou problema nos ativos.</p>
+      <p>• Dado que a fonte não informou aparece como <strong>"não informado pela fonte"</strong> —
+      nunca tratamos ausência de dado como zero.</p>
+      <p>A decisão final de investir (ou não) é sempre sua.</p>
+    </div>
+  </div>
+
+  <!-- Modal de ajuda dos indicadores -->
+  <div id="helpModal" class="modal" hidden>
+    <div class="modal-box">
+      <button class="modal-close" id="helpClose" aria-label="Fechar">×</button>
+      <h3 id="helpTitle"></h3>
+      <p id="helpWhat"></p>
+      <p id="helpHow"></p>
+      <p id="helpRead"></p>
+      <p id="helpExample"></p>
+    </div>
+  </div>
+
+  <!-- Slot de anúncio do rodapé (AdMob) — preenchido via /api/config.
+       Com os anúncios desligados (padrão nesta fase), este contêiner NÃO é
+       renderizado e nada aparece. Ver a seção de anúncios no README. -->
+  <div id="adSlotSearch" class="ad-slot ad-slot-footer" hidden></div>
+
+  <!-- Paywall / assinatura -->
+  <div id="paywall" class="modal" hidden>
+    <div class="modal-box paywall-box">
+      <button class="modal-close" id="paywallClose" aria-label="Fechar">×</button>
+      <img src="/icon-512.png" alt="" class="paywall-logo" />
+      <h3>Bolsavê Pro</h3>
+      <p class="paywall-sub">Assine e libere o Bolsavê <strong>completo</strong> — com <strong>7 dias grátis</strong> para testar.</p>
+      <ul class="benefits">
+        <li>✓ Análises <strong>ilimitadas</strong>, todos os dias</li>
+        <li>✓ <strong>Conteúdo completo</strong> de cada análise: o que faria a nota mudar, detalhes completos da nota e painel completo de FIIs</li>
+        <li>✓ <strong>Comparador</strong> de 2 ativos lado a lado</li>
+        <li>✓ <strong>Sem anúncios</strong></li>
+      </ul>
+      <div class="prices">
+        <p class="price-founder"><strong>R$ 9,90/mês</strong> — preço de fundador para os <strong>500 primeiros</strong> assinantes, travado enquanto você mantiver a assinatura</p>
+        <p class="price-full">Preço cheio: <strong>R$ 19,90/mês</strong></p>
+      </div>
+      <button id="subscribeBtn" class="subscribe-btn">Assinar com 7 dias grátis</button>
+      <p class="paywall-note">Assinatura pela Play Store, com pagamento seguro do Google.
+      Cancele quando quiser. As análises gratuitas voltam amanhã — e, no plano gratuito,
+      todo dia você tem <strong>1 análise completa grátis</strong> (a primeira do dia).</p>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
