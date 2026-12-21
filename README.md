@@ -129,8 +129,8 @@ dependências npm — é só `node server.js`.
   `symbol_mismatch` e nada é exibido. Sem chave configurada, responde
   `server_not_configured` com aviso claro. **Nunca** exibimos dados de
   outro ativo no lugar do pedido.
-- **Classificação de FII em quatro etapas + fallback de liquidez
-  (etapa 5) (correções de 2026-12-21):** a
+- **Classificação de FII em seis etapas (correções de 2026-12-21):**
+  a
   cotação classifica na etapa 1 (algum campo próprio de fundo:
   tipo/vacância/inadimplência/nº de ativos). Há FIIs cuja cotação não
   traz NENHUM desses campos — caso real: **CPTS11** (fundo de fundos),
@@ -198,8 +198,36 @@ dependências npm — é só `node server.js`.
   e a nota continua suprimida nesses casos. E o caminho primário
   não muda: quem já tinha liquidez por ele (ações e FIIs das
   etapas 1–2) produz exatamente os mesmos valores e notas de
-  antes. Junto, o cache tem namespace
-  versionado (`bolsave-analysis:v5`): ao subir uma correção de
+  antes. Na **etapa 6** (reconhecimento pelo nome oficial; medição
+  de 2026-12-21 sobre os 40 fundos fora da cobertura: 32 são
+  FI-Infra/FIP que nem o Status Invest cobre — limite da fonte),
+  restaram FIIs de verdade — **STAY11**, **MAGM11** e **RJDA11** —
+  que o Status Invest exibe completos (DY, P/VP, valor
+  patrimonial, liquidez) a partir dos dados de **mercado**, e cuja
+  cotação da brapi traz esses mesmos dados. Nenhuma sonda os
+  reconhecia: sem setor, sem campo de fundo, fora do
+  `/v2/fii/indicators` e sem carteira no `/v2/fii/portfolio`. O
+  sinal que resta está na própria cotação e é regulado pela CVM:
+  o **nome oficial** do fundo (`longName`/`shortName`) — as
+  expressões registrais "Fundo de Investimento Imobiliário",
+  "Fiagro" (ou a forma completa, "Fundo de Investimento nas
+  Cadeias Produtivas Agroindustriais") ou o token delimitado
+  "FII", casados sem acento/caixa e **nunca por substring solta**.
+  Por isso "Fundo de Índice" (ETFs como o BOVA11) não classifica,
+  e uma incorporadora com "Imobiliária" no nome social também não
+  (falta a expressão completa e falta o token). Classificados, os
+  indicadores são os da cotação (com o fallback de liquidez da
+  etapa 5) e a nota sai pela cobertura (P/VP + DY + liquidez =
+  3/5, com teto); o valor patrimonial por cota vem do `bookValue`
+  das estatísticas da cotação quando nenhuma etapa anterior o
+  trouxe (é o "VP" exibido pela fonte — o do BTCI11, inclusive,
+  para os fundos das etapas anteriores); o tipo só sai do nome
+  quando inequívoco (**Fiagro**) e, nos demais casos, segue não
+  informado. Vacância, inadimplência e carteira seguem
+  honestamente ausentes (`fiiPortfolio` null, painel com "não
+  informado"), porque as rotas da CVM da brapi não cobrem esses
+  fundos. Junto, o cache tem namespace
+  versionado (`bolsave-analysis:v6`): ao subir uma correção de
   formato/classificação, incremente a versão para os payloads
   antigos serem abandonados na hora, sem esperar o TTL.
 - **Preço sempre com centavos:** o `priceDisplay` usa formato de
@@ -527,7 +555,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 259 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 306 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -547,7 +575,7 @@ Com o servidor rodando localmente:
 > contagem por assinaturas iniciadas, botão para `/app`, Play Store em
 > "Em breve", aviso educacional, contato e link da privacidade —,
 > `/app` serve o aplicativo e o manifest aponta `start_url`/`scope`
-> para `/app`), a **classificação de FII em quatro etapas** (a brapi
+> para `/app`), a **classificação de FII em seis etapas** (a brapi
 > simulada serve também as rotas `/v2/fii/indicators` e
 > `/v2/fii/portfolio`: o CPTS11, cuja cotação não traz nenhum campo
 > de fundo, sai classificado como FII com nota pelos critérios de
@@ -556,11 +584,16 @@ Com o servidor rodando localmente:
 > cuja cotação não traz nem o setor e que a rota de indicators NÃO
 > devolve, é classificado pela etapa 4 — sonda pela carteira do
 > informe da CVM — com nota pelos critérios presentes (P/VP, DY e
-> liquidez) e a carteira da sonda reaproveitada no payload; o
-> VGIA11 cobre o mesmo caminho para os FIAGROs; e os contadores de
+> liquidez), a carteira da sonda reaproveitada no payload e o valor
+> patrimonial por cota vindo do `bookValue` da cotação; o
+> VGIA11 cobre o mesmo caminho para os FIAGROs; os contadores de
 > chamadas às rotas no mock provam que o ETF BOVA11 é sondado nas
 > duas rotas e segue inalterado, enquanto PETR4 e VALE3 nunca são
-> sondados em rota nenhuma), o **fallback de liquidez da etapa 5**
+> sondados em rota nenhuma; e o STAY11, o MAGM11 e o RJDA11 —
+> fora do indicators e sem carteira — são classificados pela
+> etapa 6, pelo nome oficial na cotação, com nota 3/5 e
+> `fiiPortfolio` null, enquanto a incorporadora IMOB11, com
+> "Imobiliária" no nome social, segue ação), o **fallback de liquidez da etapa 5**
 > (o KNCA11, cuja cotação não traz nenhum campo de liquidez mas
 > traz o volume do dia em cotas, sai com a liquidez derivada —
 > cotas × preço —, o critério pontuado e a nota exibida com

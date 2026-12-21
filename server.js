@@ -80,7 +80,7 @@ const ADS_SLOTS = {
  * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
  * sem esperar o TTL de 20 minutos expirar.
  */
-const ANALYSIS_CACHE_NS = 'bolsave-analysis:v5';
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v6';
 
 const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
 
@@ -294,8 +294,9 @@ function normalize(ticker, r) {
   // fundos — os dados dele vivem nas rotas v2). As ETAPAS 2, 3 e 4, em
   // analyze(), usam o sinal do setor ("Fundos Imobiliários"), a sonda
   // pelo perfil do ticker (sufixo 11), a confirmação/indicadores da
-  // rota /v2/fii/indicators e, por fim, a sonda pela carteira do
-  // informe da CVM (/v2/fii/portfolio).
+  // rota /v2/fii/indicators e a sonda pela carteira do informe da CVM
+  // (/v2/fii/portfolio). Esgotadas as sondas, a ETAPA 6 usa o nome
+  // oficial do fundo na própria cotação (fundNameSignal).
   const isFii =
     indicators.fundType != null ||
     isNum(indicators.vacancy) ||
@@ -397,6 +398,48 @@ function fiiTypeFromIndicators(fiiInd) {
     return `${label} — ${fiiInd.segmentArea}`;
   }
   return label;
+}
+
+/**
+ * ETAPA 6 da classificação — o sinal do NOME OFICIAL do fundo, lido do
+ * longName/shortName do resultado bruto da cotação. O nome registral
+ * de um fundo negociado em bolsa é regulado pela CVM e contém a forma
+ * do fundo: "Fundo de Investimento Imobiliário", "Fiagro" (ou a forma
+ * completa, "Fundo de Investimento nas Cadeias Produtivas
+ * Agroindustriais") ou o token "FII". Devolve { type } quando o nome
+ * denuncia um fundo — type 'Fiagro' quando o nome é inequivocamente
+ * de FIAGRO, null nos demais casos (tipo nunca inventado) — ou null
+ * quando o nome NÃO denuncia fundo nenhum.
+ *
+ * Segurança contra falso positivo: só casam as expressões registrais
+ * COMPLETAS ou tokens DELIMITADOS (\b), nunca substring solta. Por
+ * isso "Fundo de Índice" (BOVA11 e demais ETFs) não classifica — não
+ * é nenhuma das expressões — e uma incorporadora com "Imobiliária"
+ * no nome social também não: falta o "Fundo de Investimento ..." e
+ * falta o token. A comparação ignora acentos e caixa (a fonte ora
+ * entrega "Imobiliário", ora "Imobiliario"). O FIAGRO é testado
+ * ANTES do imobiliário porque o nome dele pode conter os dois
+ * ("...Fiagro Imobiliário") — e o tipo certo é Fiagro.
+ */
+function fundNameSignal(raw) {
+  const names = [raw.longName, raw.shortName]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join(' ');
+  if (!names) return null;
+  const norm = names
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (
+    /\bfiagro\b/.test(norm) ||
+    norm.includes('fundo de investimento nas cadeias produtivas agroindustriais')
+  ) {
+    return { type: 'Fiagro' };
+  }
+  if (norm.includes('fundo de investimento imobiliario') || /\bfii\b/.test(norm)) {
+    return { type: null };
+  }
+  return null;
 }
 
 /**
@@ -567,6 +610,50 @@ async function analyze(ticker) {
         ind.vacancy = fiiPortfolio.summaryVacancy;
       }
     }
+  }
+
+  // ---- Classificação de FII, ETAPA 6 (o NOME OFICIAL do fundo) ----
+  // Medição de 2026-12-21 sobre os 40 fundos fora da cobertura: 32
+  // são FI-Infra/FIP que nem o Status Invest cobre — limite da
+  // fonte, sem conserto honesto. Mas STAY11, MAGM11 e RJDA11 são
+  // FIIs de verdade, que o Status Invest exibe completos (DY, P/VP,
+  // valor patrimonial, liquidez) a partir dos dados de MERCADO — e a
+  // cotação da brapi deles traz esses mesmos dados. Eles só não eram
+  // classificados porque NENHUMA sonda os reconhece: sem setor, sem
+  // campo de fundo, fora do /v2/fii/indicators e sem carteira no
+  // /v2/fii/portfolio. Resta um sinal que está na própria cotação e
+  // é regulado pela CVM: o NOME OFICIAL do fundo (fundNameSignal).
+  // É a última etapa e só roda para o ticker com perfil de fundo
+  // (sufixo 11) que nenhuma etapa anterior classificou — depois do
+  // bloco da carteira, de propósito: a sonda da etapa 4 já rodou
+  // para esses tickers e voltou vazia, então NÃO há segunda busca;
+  // fiiPortfolio segue null e vacância/inadimplência/carteira ficam
+  // honestamente "não informado" no painel, porque as rotas da CVM
+  // da brapi não cobrem esses fundos. Os indicadores são os da
+  // cotação (incl. o fallback de liquidez da etapa 5) e a nota sai
+  // pela cobertura deles (P/VP + DY + liquidez = 3/5, com teto).
+  if (!isFii && fundTickerProfile) {
+    const nameSignal = fundNameSignal(raw);
+    if (nameSignal) {
+      isFii = true;
+      if (!fundSource) fundSource = fundSourceText(raw);
+      // Tipo a partir do nome, só quando inequívoco (Fiagro); nos
+      // demais casos segue null — nunca inventado.
+      if (nameSignal.type && !ind.fundType) ind.fundType = nameSignal.type;
+    }
+  }
+
+  // Valor patrimonial por cota a partir da COTAÇÃO: o `bookValue` das
+  // estatísticas é o valor patrimonial por cota que a fonte exibe
+  // (é o "VP" do BTCI11 em produção). Só alimenta o navPerShare de
+  // ativo classificado como FII e só quando ele está ausente — o
+  // valor da rota v2 (informe) tem prioridade, porque a mesclagem
+  // das etapas 2–3 roda antes deste ponto. Para os fundos da ETAPA 6,
+  // é este campo que preenche o "Valor patrimonial por cota" do
+  // painel.
+  if (isFii && !isNum(ind.navPerShare)) {
+    const bookValue = pickNum((raw.defaultKeyStatistics || {}).bookValue);
+    if (isNum(bookValue) && bookValue > 0) ind.navPerShare = bookValue;
   }
 
   const indicatorList = [];
