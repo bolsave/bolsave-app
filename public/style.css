@@ -408,4 +408,9 @@ body.has-ad-footer { padding-bottom: 64px; }
   border: 0; border-radius: 12px; padding: 14px 22px;
   font-size: 1.05rem; cursor: pointer; width: 100%;
 }
+/* Rota A: enquanto a cobrança não está ligada, o botão é só um aviso. */
+.subscribe-btn:disabled {
+  background: var(--surface2, #232c3f); color: var(--muted, #8b96ab);
+  cursor: default;
+}
 .paywall-note { font-size: .8rem; }
