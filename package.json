@@ -1,0 +1,1 @@
+{"description":"Bolsavê — análise fundamentalista de ações e FIIs da B3. Antes de investir, veja além.","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"bolsave","private":true,"scripts":{"dev":"node --watch server.js","start":"node server.js","test":"node test/run-tests.js"},"type":"commonjs","version":"1.0.0"}
