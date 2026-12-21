@@ -62,6 +62,24 @@
  *   segue como antes; ações comuns (PETR4, VALE3) NUNCA são
  *   sondadas em rota nenhuma — contadores de chamadas do mock
  *   provam os comportamentos.
+ * - ETAPA 5 — FALLBACK DE LIQUIDEZ (correção de 2026-12-21, medida
+ *   nos payloads reais de produção): os 53 fundos classificados
+ *   pelas etapas 3–4 exibiam P/VP, DY, consistência e nº de ativos,
+ *   mas a nota seguia suprimida com cobertura 2/5 — faltava a
+ *   LIQUIDEZ, que a cotação real desses fundos NÃO traz em nenhum
+ *   dos campos do caminho primário (averageDailyVolume10Day/3Month
+ *   ou campo de liquidez em reais), embora traga o volume
+ *   negociado do dia (regularMarketVolume, em cotas) e o preço. O
+ *   normalize() agora deriva, SÓ como último recurso (primário
+ *   null), o volume financeiro do dia: cotas × preço — e um campo
+ *   de volume financeiro em reais, se a fonte um dia o entregar,
+ *   tem prioridade sobre o cálculo. Casos: KNCA11 (sem campo
+ *   nenhum de liquidez, com regularMarketVolume → liquidez
+ *   derivada, critério pontuado, nota exibida com cobertura 3/5) e
+ *   SNAG11/RZAG11 (regularMarketVolume ausente e zero → liquidez
+ *   segue null, nada inventado, nota suprimida com 2/5). O caminho
+ *   primário não muda: PETR4/HGLG11/CPTS11/BTCI11/VGIA11 mantêm
+ *   exatamente os valores e notas de antes.
  * - PREÇO COM CENTAVOS: priceDisplay usa formato de preço próprio
  *   (2 casas decimais — R$ 6,54, R$ 38,50); o fmtMoney arredondado
  *   segue só nos valores grandes (patrimônio, liquidez, carteira).
@@ -261,6 +279,52 @@ const MOCK_QUOTES = {
     averageDailyVolume3Month: 1500000,
     dividendsData: { cashDividends: recentMonthlyDividends(0.09, 12) },
   },
+  // KNCA11: FIAGRO de papel (Kinea Crédito Agro) — o caso REAL da
+  // ETAPA 5 (medido nos payloads de produção). Igual ao VGIA11
+  // (sem setor, sem campo de fundo, fora do indicators — quem
+  // classifica é a ETAPA 4, pela carteira), MAS a cotação real NÃO
+  // traz averageDailyVolume* nem campo de liquidez: traz só o
+  // volume negociado do dia (regularMarketVolume, em cotas) e o
+  // preço. Sem o fallback, a liquidez ficava null e a nota era
+  // suprimida com cobertura 2/5; com ele, a liquidez é derivada
+  // (320.000 cotas × R$ 10,25 = R$ 3.280.000) e a nota sai com 3/5.
+  KNCA11: {
+    symbol: 'KNCA11',
+    longName: 'Kinea Crédito Agro FIAGRO',
+    regularMarketPrice: 10.25,
+    regularMarketChangePercent: 0.42,
+    regularMarketVolume: 320000,
+    priceToBook: 0.97,
+    defaultKeyStatistics: { dividendYield: 0.125 },
+    dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
+  },
+  // SNAG11: FIAGRO de papel (Suno Agro) — o outro lado da ETAPA 5:
+  // cotação sem NENHUM volume (regularMarketVolume AUSENTE e sem
+  // averageDailyVolume*). A carteira da CVM classifica o fundo
+  // (etapa 4), mas a liquidez segue null — ausência nunca vira
+  // número — e a nota continua suprimida com cobertura 2/5.
+  SNAG11: {
+    symbol: 'SNAG11',
+    longName: 'Suno Agro FIAGRO',
+    regularMarketPrice: 9.8,
+    regularMarketChangePercent: 0.31,
+    priceToBook: 1.01,
+    defaultKeyStatistics: { dividendYield: 0.11 },
+    dividendsData: { cashDividends: recentMonthlyDividends(0.09, 12) },
+  },
+  // RZAG11: FIAGRO de papel (Riza Agro) — regularMarketVolume
+  // presente mas ZERO (dia sem negociação): zero não é liquidez
+  // (não pontua nem exibe); a liquidez segue null como no SNAG11.
+  RZAG11: {
+    symbol: 'RZAG11',
+    longName: 'Riza Agro FIAGRO',
+    regularMarketPrice: 10.05,
+    regularMarketChangePercent: 0,
+    regularMarketVolume: 0,
+    priceToBook: 0.99,
+    defaultKeyStatistics: { dividendYield: 0.12 },
+    dividendsData: { cashDividends: recentMonthlyDividends(0.1, 12) },
+  },
   // BOVA11: ETF (fora de escopo por decisão de produto). Termina em
   // 11, então a etapa 3 SONDA a rota v2 — que responde { fiis: [] } —
   // e ele segue exatamente como antes: não-FII, nota suprimida por
@@ -337,6 +401,23 @@ const MOCK_FII_PROPERTIES = {
   // VGIA11 (FIAGRO de papel): nenhum imóvel — vacância consolidada null.
   VGIA11: {
     symbol: 'VGIA11', cnpj: '00000000001700', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
+  // KNCA11/SNAG11/RZAG11 (FIAGROs de papel, etapa 5): idem — nenhum
+  // imóvel, vacância consolidada null.
+  KNCA11: {
+    symbol: 'KNCA11', cnpj: '00000000002000', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
+  SNAG11: {
+    symbol: 'SNAG11', cnpj: '00000000002100', referenceDate: '2026-09-30', version: 1,
+    summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
+    properties: [],
+  },
+  RZAG11: {
+    symbol: 'RZAG11', cnpj: '00000000002200', referenceDate: '2026-09-30', version: 1,
     summary: { count: 0, totalArea: 0, vacancyRate: null, averageVacancyRate: null, propertiesWithVacancy: 0 },
     properties: [],
   },
@@ -486,6 +567,73 @@ const MOCK_FII_PORTFOLIO = {
     lands: [],
     rights: [],
   },
+  // KNCA11 (FIAGRO de papel, espelhando o caso real da ETAPA 5):
+  // 35 itens no informe — 33 CRAs + 2 LCAs; nenhum imóvel. É esta
+  // carteira que a etapa 4 usa para confirmar o fundo.
+  KNCA11: {
+    symbol: 'KNCA11', cnpj: '00000000002000', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 35, declaredValue: 210000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 33, declaredValue: 210000000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'cra', count: 33, value: 200000000 },
+      { assetClass: 'lca', count: 2, value: 10000000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cra', name: 'SECURITIZADORA TERRA - CRA - 101', issuer: 'SECURITIZADORA TERRA', issuerCnpj: '00000000002300', identifier: 'fa-terra', quantity: 700, value: 120000000, issue: '1', series: '1', ticker: null, maturityDate: '2030-08-15', confidential: false },
+      { assetClass: 'cra', name: 'SECURITIZADORA SAFRA - CRA - 102', issuer: 'SECURITIZADORA SAFRA', issuerCnpj: '00000000002400', identifier: 'fa-safra', quantity: 500, value: 80000000, issue: '2', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
+  // SNAG11 (FIAGRO de papel): 22 itens — 20 CRAs + 2 LCAs. A
+  // carteira classifica o fundo (etapa 4); a liquidez é que falta.
+  SNAG11: {
+    symbol: 'SNAG11', cnpj: '00000000002100', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 22, declaredValue: 90000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 22, declaredValue: 90000000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'cra', count: 20, value: 85000000 },
+      { assetClass: 'lca', count: 2, value: 5000000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cra', name: 'SECURITIZADORA SOLO - CRA - 201', issuer: 'SECURITIZADORA SOLO', issuerCnpj: '00000000002500', identifier: 'fa-solo', quantity: 300, value: 50000000, issue: '1', series: '1', ticker: null, maturityDate: '2029-11-30', confidential: false },
+    ],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
+  // RZAG11 (FIAGRO de papel): 18 itens — 18 CRAs. Idem SNAG11:
+  // a carteira classifica; o volume zerado não gera liquidez.
+  RZAG11: {
+    symbol: 'RZAG11', cnpj: '00000000002200', referenceDate: '2026-09-30', version: 1,
+    summary: {
+      totalItems: 18, declaredValue: 60000000,
+      properties: { count: 0, totalArea: 0, vacancyRate: null },
+      financialAssets: { count: 18, declaredValue: 60000000 },
+      lands: { count: 0, totalArea: null }, rights: { count: 0, declaredValue: null },
+    },
+    allocations: [
+      { assetClass: 'cra', count: 18, value: 60000000 },
+    ],
+    properties: [],
+    financialAssets: [
+      { assetClass: 'cra', name: 'SECURITIZADORA PLANTA - CRA - 301', issuer: 'SECURITIZADORA PLANTA', issuerCnpj: '00000000002600', identifier: 'fa-planta', quantity: 250, value: 35000000, issue: '1', series: '1', ticker: null, maturityDate: null, confidential: false },
+    ],
+    fundHoldings: [],
+    lands: [],
+    rights: [],
+  },
 };
 
 /* ----- fixtures da rota v2 /fii/indicators (schema real da brapi) ----- */
@@ -501,6 +649,9 @@ const MOCK_FII_PORTFOLIO = {
  *   { fiis: [] }); quem os classifica é a ETAPA 4, pela carteira do
  *   informe da CVM. Manter a ausência aqui é o que torna as seções
  *   [21] e [23] fiéis ao caso real;
+ * - KNCA11, SNAG11 e RZAG11 (ETAPA 5): idem — SEM fixture aqui; a
+ *   classificação vem da carteira (etapa 4) e o que muda entre eles
+ *   é só o volume da cotação (seções [24] e [25]);
  * - demais tickers: sem fixture — a rota responde { fiis: [] } e a
  *   análise segue só com a cotação, como antes.
  */
@@ -937,6 +1088,47 @@ async function getJson(port, route, deviceId) {
     check('carteira: CRAs listados (2 ativos financeiros, maior valor primeiro)', vg.body.fiiPortfolio && vg.body.fiiPortfolio.financialAssets.length === 2 && vg.body.fiiPortfolio.financialAssets[0].issuer === 'SECURITIZADORA AGRO', vg.body.fiiPortfolio && vg.body.fiiPortfolio.financialAssets.map((a) => a.issuer));
     const vgAllocCra = vg.body.fiiPortfolio && vg.body.fiiPortfolio.allocations.find((a) => a.assetClass === 'cra');
     check('carteira: alocação em CRAs = 93,75%, rotulada em linguagem simples', vgAllocCra && vgAllocCra.pctDisplay === '93,75%' && vgAllocCra.label.includes('CRAs'), vgAllocCra);
+
+    console.log('\n[24] KNCA11 — ETAPA 5: sem campo de liquidez na cotação, o volume do dia deriva a liquidez');
+    const kn = await getJson(appPort, '/api/analyze?ticker=KNCA11', 'teste-knca11');
+    const knInd = (key) => kn.body.indicators.find((i) => i.key === key);
+    check('HTTP 200', kn.status === 200, kn.status);
+    check('cotação sem setor (sector = null): nenhum sinal nas etapas 1–2', kn.body.sector == null, kn.body.sector);
+    check('a etapa 3 sondou o indicators (contador ≥ 1) — e ele voltou VAZIO', (MOCK_INDICATOR_CALLS.KNCA11 || 0) >= 1, MOCK_INDICATOR_CALLS.KNCA11);
+    check('classificado como FII/FIAGRO pela ETAPA 4 (isFii = true)', kn.body.isFii === true, kn.body.isFii);
+    check('degustação completa (tasting = true)', kn.body.tasting === true, kn.body.tasting);
+    check('preço com centavos: R$ 10,25', kn.body.priceDisplay === `R$${NBSP}10,25`, kn.body.priceDisplay);
+    check('liquidez DERIVADA do volume do dia: 320.000 cotas × R$ 10,25 = R$ 3.280.000', knInd('liquidity') && knInd('liquidity').display === `R$${NBSP}3.280.000`, knInd('liquidity'));
+    check('nota EXIBIDA (não é "Dados insuficientes")', typeof kn.body.score.score === 'number' && kn.body.score.label !== 'Dados insuficientes', kn.body.score && { score: kn.body.score.score, label: kn.body.score.label });
+    const knKeys = kn.body.score.criteria.map((c) => c.key);
+    check('critérios da nota são os de FII presentes (pvp/dy/liquidity)', ['pvp', 'dy', 'liquidity'].every((k) => knKeys.includes(k)), knKeys);
+    check('nenhum critério de AÇÃO na nota (pl/roe/margin/debt)', !knKeys.some((k) => ['pl', 'roe', 'margin', 'debt'].includes(k)), knKeys);
+    check('cobertura 3 de 5 (vacância e alavancagem faltam sem o indicators)', kn.body.score.criteriaCount === 3 && kn.body.score.criteriaTotal === 5, { count: kn.body.score.criteriaCount, total: kn.body.score.criteriaTotal });
+    const knLiq = kn.body.score.criteria.find((c) => c.key === 'liquidity');
+    check('critério de liquidez PONTUADO na faixa máxima (≥ R$ 1 mi → 15/15)', knLiq && knLiq.points === 15 && knLiq.max === 15, knLiq);
+    check('DY da COTAÇÃO (12,50%)', knInd('dy') && knInd('dy').display === '12,50%', knInd('dy'));
+    check('P/VP da COTAÇÃO (0,97)', knInd('pvp') && knInd('pvp').display === '0,97', knInd('pvp'));
+    check('consistência dos rendimentos: 12 pagamentos em 12 meses', knInd('consistency') && knInd('consistency').display === '12 pagamentos em 12 meses', knInd('consistency'));
+    check('fiiPanel presente e completo (não é { locked })', kn.body.fiiPanel && !kn.body.fiiPanel.locked && typeof kn.body.fiiPanel.fundType === 'object', kn.body.fiiPanel);
+    check('nº de ativos vem do totalItems da carteira: 35', kn.body.fiiPanel.assetsCount.display === '35', kn.body.fiiPanel.assetsCount);
+    check('fiiPortfolio presente (o MESMO da sonda)', kn.body.fiiPortfolio !== null && typeof kn.body.fiiPortfolio === 'object', kn.body.fiiPortfolio === null ? null : 'presente');
+    check('carteira: totalItems = 35', kn.body.fiiPortfolio && kn.body.fiiPortfolio.totalItems === 35, kn.body.fiiPortfolio && kn.body.fiiPortfolio.totalItems);
+
+    console.log('\n[25] SNAG11/RZAG11 — ETAPA 5: volume ausente ou zero NÃO vira liquidez (nada inventado)');
+    const sn = await getJson(appPort, '/api/analyze?ticker=SNAG11', 'teste-snag11');
+    const snInd = (key) => sn.body.indicators.find((i) => i.key === key);
+    check('SNAG11: HTTP 200', sn.status === 200, sn.status);
+    check('SNAG11: classificado como FII/FIAGRO pela ETAPA 4 (isFii = true)', sn.body.isFii === true, sn.body.isFii);
+    check('SNAG11: liquidez NÃO entra na grade (ausência honesta — sem volume na cotação)', snInd('liquidity') === undefined, snInd('liquidity'));
+    check('SNAG11: cobertura 2 de 5 (só P/VP + DY)', sn.body.score.criteriaCount === 2 && sn.body.score.criteriaTotal === 5, { count: sn.body.score.criteriaCount, total: sn.body.score.criteriaTotal });
+    check('SNAG11: nota SUPRIMIDA (score = null, "Dados insuficientes")', sn.body.score && sn.body.score.score === null && sn.body.score.label === 'Dados insuficientes', sn.body.score && { score: sn.body.score.score, label: sn.body.score.label });
+    check('SNAG11: painel e carteira presentes mesmo sem nota', sn.body.fiiPanel && !sn.body.fiiPanel.locked && sn.body.fiiPortfolio !== null && sn.body.fiiPortfolio.totalItems === 22, { panel: !!sn.body.fiiPanel, totalItems: sn.body.fiiPortfolio && sn.body.fiiPortfolio.totalItems });
+    const rz = await getJson(appPort, '/api/analyze?ticker=RZAG11', 'teste-rzag11');
+    const rzInd = (key) => rz.body.indicators.find((i) => i.key === key);
+    check('RZAG11: HTTP 200', rz.status === 200, rz.status);
+    check('RZAG11: classificado como FII/FIAGRO pela ETAPA 4 (isFii = true)', rz.body.isFii === true, rz.body.isFii);
+    check('RZAG11: volume ZERO não vira liquidez (indicador ausente — nunca 0)', rzInd('liquidity') === undefined, rzInd('liquidity'));
+    check('RZAG11: cobertura 2 de 5 e nota SUPRIMIDA', rz.body.score.criteriaCount === 2 && rz.body.score.criteriaTotal === 5 && rz.body.score.score === null, { count: rz.body.score.criteriaCount, total: rz.body.score.criteriaTotal, score: rz.body.score.score });
   } finally {
     child.kill();
   }
