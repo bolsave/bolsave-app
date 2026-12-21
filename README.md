@@ -215,7 +215,21 @@ dependências npm — é só `node server.js`.
   "FII", casados sem acento/caixa e **nunca por substring solta**.
   Por isso "Fundo de Índice" (ETFs como o BOVA11) não classifica,
   e uma incorporadora com "Imobiliária" no nome social também não
-  (falta a expressão completa e falta o token). Classificados, os
+  (falta a expressão completa e falta o token). Na **etapa 6.1**
+  (ajuste de 2026-12-21, medido em produção), o reconhecimento
+  passou a cobrir também as formas de **"Classe" da Resolução
+  CVM 175**, que os fundos novos usam no lugar do "Fundo":
+  "Classe de Investimento Imobiliário" e, para o FIAGRO, "Classe
+  de Investimento nas/em Cadeias Produtivas Agroindustriais",
+  "Classe Fiagro" e "Classe de Investimento Fiagro" (tipo Fiagro)
+  — com o mesmo rigor de expressões completas. Foi o caso real do
+  **MAGM11**, cujo nome oficial é "MAG Multiestrategia CLASSE De
+  Investimento Imobiliario Responsabilidade Limitada": sem
+  "Fundo" e sem o token "FII", ele escapava da etapa 6 original.
+  E o que não é FII/FIAGRO segue fora: "Classe de Investimento em
+  Direitos Creditórios" é **FIDC** (outro regime, fora de escopo)
+  e "Classe de Índice" é ETF — nenhuma das duas formas classifica.
+  Classificados, os
   indicadores são os da cotação (com o fallback de liquidez da
   etapa 5) e a nota sai pela cobertura (P/VP + DY + liquidez =
   3/5, com teto); o valor patrimonial por cota vem do `bookValue`
@@ -227,7 +241,7 @@ dependências npm — é só `node server.js`.
   honestamente ausentes (`fiiPortfolio` null, painel com "não
   informado"), porque as rotas da CVM da brapi não cobrem esses
   fundos. Junto, o cache tem namespace
-  versionado (`bolsave-analysis:v6`): ao subir uma correção de
+  versionado (`bolsave-analysis:v7`): ao subir uma correção de
   formato/classificação, incremente a versão para os payloads
   antigos serem abandonados na hora, sem esperar o TTL.
 - **Preço sempre com centavos:** o `priceDisplay` usa formato de
@@ -555,7 +569,7 @@ Com o servidor rodando localmente:
    para os dois lados, igual à análise individual.)
 
 > **Suíte automatizada:** `npm test` (ou `node test/run-tests.js`)
-> sobe uma brapi simulada e o servidor de verdade e verifica 306 itens:
+> sobe uma brapi simulada e o servidor de verdade e verifica 326 itens:
 > trava anti-bug, limite por ativo distinto, cache, o modelo híbrido
 > (1ª análise do dia completa como degustação, 2ª em diante parcial,
 > revisita à degustação sempre completa, 6º ativo distinto em paywall),
@@ -593,7 +607,16 @@ Com o servidor rodando localmente:
 > fora do indicators e sem carteira — são classificados pela
 > etapa 6, pelo nome oficial na cotação, com nota 3/5 e
 > `fiiPortfolio` null, enquanto a incorporadora IMOB11, com
-> "Imobiliária" no nome social, segue ação), o **fallback de liquidez da etapa 5**
+> "Imobiliária" no nome social, segue ação; e a **etapa 6.1**
+> reconhece as formas "Classe" da CVM 175 — a fixture do MAGM11
+> traz o nome oficial real medido em produção, "MAG
+> Multiestrategia CLASSE De Investimento Imobiliario
+> Responsabilidade Limitada", e os FIAGROs fictícios CAGRO11,
+> NAGRO11 e SAGRO11 cobrem "Classe Fiagro" e as formas longas
+> "nas/em Cadeias Produtivas Agroindustriais", com tipo Fiagro,
+> enquanto o FIDC11 ("Classe de Investimento em Direitos
+> Creditórios") e o CIDX11 ("Classe de Índice") seguem não-FII),
+> o **fallback de liquidez da etapa 5**
 > (o KNCA11, cuja cotação não traz nenhum campo de liquidez mas
 > traz o volume do dia em cotas, sai com a liquidez derivada —
 > cotas × preço —, o critério pontuado e a nota exibida com

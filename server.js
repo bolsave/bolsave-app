@@ -80,7 +80,7 @@ const ADS_SLOTS = {
  * antigos ficam órfãos sob o namespace velho e são abandonados NA HORA,
  * sem esperar o TTL de 20 minutos expirar.
  */
-const ANALYSIS_CACHE_NS = 'bolsave-analysis:v6';
+const ANALYSIS_CACHE_NS = 'bolsave-analysis:v7';
 
 const cache = new Map(); // `${ANALYSIS_CACHE_NS}:${ticker}` -> { at, payload }
 
@@ -411,6 +411,20 @@ function fiiTypeFromIndicators(fiiInd) {
  * de FIAGRO, null nos demais casos (tipo nunca inventado) — ou null
  * quando o nome NÃO denuncia fundo nenhum.
  *
+ * ETAPA 6.1 (ajuste de 2026-12-21, medido em produção): os fundos
+ * novos, pela Resolução CVM 175, trocam o "Fundo" pela "Classe" no
+ * nome registral — "Classe de Investimento Imobiliário", "Classe de
+ * Investimento nas/em Cadeias Produtivas Agroindustriais", "Classe
+ * Fiagro", "Classe de Investimento Fiagro". Foi o caso real do
+ * MAGM11, cujo nome oficial é "MAG Multiestrategia CLASSE De
+ * Investimento Imobiliario Responsabilidade Limitada": sem "Fundo",
+ * sem o token "FII" — a etapa 6 original não o reconhecia. As formas
+ * de "Classe" entram com o MESMO rigor das de "Fundo" (expressões
+ * completas, sem acento/caixa). E o que NÃO é FII/FIAGRO segue fora:
+ * "Classe de Investimento em Direitos Creditórios" é FIDC (outro
+ * regime, fora de escopo) e nenhuma expressão acima casa com ela;
+ * "Classe de Índice" é ETF, idem "Fundo de Índice".
+ *
  * Segurança contra falso positivo: só casam as expressões registrais
  * COMPLETAS ou tokens DELIMITADOS (\b), nunca substring solta. Por
  * isso "Fundo de Índice" (BOVA11 e demais ETFs) não classifica — não
@@ -432,11 +446,19 @@ function fundNameSignal(raw) {
     .toLowerCase();
   if (
     /\bfiagro\b/.test(norm) ||
-    norm.includes('fundo de investimento nas cadeias produtivas agroindustriais')
+    norm.includes('fundo de investimento nas cadeias produtivas agroindustriais') ||
+    norm.includes('classe de investimento nas cadeias produtivas agroindustriais') ||
+    norm.includes('classe de investimento em cadeias produtivas agroindustriais') ||
+    norm.includes('classe de investimento fiagro') ||
+    norm.includes('classe fiagro')
   ) {
     return { type: 'Fiagro' };
   }
-  if (norm.includes('fundo de investimento imobiliario') || /\bfii\b/.test(norm)) {
+  if (
+    norm.includes('fundo de investimento imobiliario') ||
+    norm.includes('classe de investimento imobiliario') ||
+    /\bfii\b/.test(norm)
+  ) {
     return { type: null };
   }
   return null;
